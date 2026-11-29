@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as AuthSession from 'expo-auth-session';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
@@ -7,7 +6,6 @@ import { EMPTY_MEMORY } from './tools';
 import {
   AppPreferences,
   AuthProvider,
-  EffortLevel,
   ModelOption,
   StoredAuth,
 } from './types';
@@ -97,7 +95,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return out.replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-export async function signInWithOpenRouterOAuth(): Promise<StoredAuth> {
+export async function startOpenRouterOAuth(): Promise<string> {
   const verifierBytes = await Crypto.getRandomBytesAsync(32);
   const codeVerifier = bytesToBase64Url(verifierBytes);
   const digestBuffer = await Crypto.digest(
@@ -106,30 +104,30 @@ export async function signInWithOpenRouterOAuth(): Promise<StoredAuth> {
   );
   const codeChallenge = bytesToBase64Url(new Uint8Array(digestBuffer));
 
-  const redirectUri = AuthSession.makeRedirectUri({ scheme: 'wow-companion', path: 'auth' });
   const authUrl =
-    'https://openrouter.ai/auth?callback_url=' +
-    encodeURIComponent(redirectUri) +
-    '&code_challenge=' +
+    'https://openrouter.ai/auth?code_challenge=' +
     encodeURIComponent(codeChallenge) +
-    '&code_challenge_method=S256';
+    '&code_challenge_method=S256&key_label=' +
+    encodeURIComponent('WoW Forever Companion');
 
-  const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
-  if (result.type !== 'success' || !result.url) {
-    throw new Error('Sign-in was canceled before completion.');
-  }
+  await WebBrowser.openBrowserAsync(authUrl);
+  return codeVerifier;
+}
 
-  const match = result.url.match(/[?&]code=([^&#]+)/);
-  const code = match ? decodeURIComponent(match[1]) : '';
-  if (!code) {
-    throw new Error('Provider did not return an authorization code.');
+export async function finishOpenRouterOAuth(
+  code: string,
+  codeVerifier: string
+): Promise<StoredAuth> {
+  const cleanCode = code.trim();
+  if (!cleanCode) {
+    throw new Error('Paste the authorization code shown on OpenRouter first.');
   }
 
   const exchangeRes = await fetch('https://openrouter.ai/api/v1/auth/keys', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      code,
+      code: cleanCode,
       code_verifier: codeVerifier,
       code_challenge_method: 'S256',
     }),

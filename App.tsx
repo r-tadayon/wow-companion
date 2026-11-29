@@ -10,17 +10,17 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import * as WebBrowser from 'expo-web-browser';
 import {
   clearStoredAuth,
   DEFAULT_PREFS,
   defaultModelForProvider,
+  finishOpenRouterOAuth,
   loadPreferences,
   loadStoredAuth,
   MODEL_OPTIONS,
   savePreferences,
   saveStoredAuth,
-  signInWithOpenRouterOAuth,
+  startOpenRouterOAuth,
 } from './src/auth';
 import {
   ExpandedMapModal,
@@ -38,8 +38,6 @@ import {
   MapCardData,
   StoredAuth,
 } from './src/types';
-
-WebBrowser.maybeCompleteAuthSession();
 
 function formatHeaderSummary(m: CharacterMemory): string {
   const parts: string[] = [];
@@ -59,6 +57,8 @@ function CompanionScreen() {
   const [auth, setAuth] = useState<StoredAuth | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [pendingVerifier, setPendingVerifier] = useState('');
+  const [authCodeDraft, setAuthCodeDraft] = useState('');
   const [showKeyFallback, setShowKeyFallback] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
@@ -96,16 +96,28 @@ function CompanionScreen() {
     await savePreferences(next);
   };
 
-  const handleOAuthConnect = async () => {
+  const handleOpenRouterStart = async () => {
+    setAuthError('');
+    try {
+      const verifier = await startOpenRouterOAuth();
+      setPendingVerifier(verifier);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Could not open sign-in page.');
+    }
+  };
+
+  const handleOpenRouterFinish = async () => {
     setAuthBusy(true);
     setAuthError('');
     try {
-      const nextAuth = await signInWithOpenRouterOAuth();
+      const nextAuth = await finishOpenRouterOAuth(authCodeDraft, pendingVerifier);
       const nextPrefs = { ...prefs, modelId: defaultModelForProvider('openrouter') };
       setAuth(nextAuth);
+      setPendingVerifier('');
+      setAuthCodeDraft('');
       await updatePrefs(nextPrefs);
     } catch (err: any) {
-      setAuthError(err?.message || 'OAuth sign-in failed.');
+      setAuthError(err?.message || 'Authorization code exchange failed.');
     } finally {
       setAuthBusy(false);
     }
@@ -125,6 +137,8 @@ function CompanionScreen() {
   const handleDisconnect = async () => {
     await clearStoredAuth();
     setAuth(null);
+    setPendingVerifier('');
+    setAuthCodeDraft('');
     setMessages([]);
     setSettingsOpen(false);
   };
@@ -178,19 +192,38 @@ function CompanionScreen() {
         <View style={styles.onboardingBox}>
           <Text style={styles.title}>WoW Forever Companion</Text>
           <Text style={styles.subtitle}>
-            Sign in once with your AI provider via browser OAuth. Your session is stored encrypted
-            on your device until you disconnect in Settings.
+            Sign in with OpenRouter (including via Google), copy the one-time authorization code,
+            and close the browser tab (`X`) to finish connecting.
           </Text>
 
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            disabled={authBusy}
-            onPress={handleOAuthConnect}
-          >
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleOpenRouterStart}>
             <Text style={styles.primaryBtnText}>
-              {authBusy ? 'Completing Browser Sign-In...' : 'Sign in with OpenRouter'}
+              {pendingVerifier ? 'Re-open OpenRouter Sign-In' : 'Sign in with OpenRouter'}
             </Text>
           </TouchableOpacity>
+
+          {pendingVerifier ? (
+            <View style={{ gap: 8, marginTop: 6 }}>
+              <Text style={styles.label}>Paste One-Time Authorization Code</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Paste code from OpenRouter"
+                placeholderTextColor="#6c757d"
+                autoCapitalize="none"
+                value={authCodeDraft}
+                onChangeText={setAuthCodeDraft}
+              />
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                disabled={authBusy}
+                onPress={handleOpenRouterFinish}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {authBusy ? 'Completing Sign-In...' : 'Complete Sign-In'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           {authError ? <Text style={styles.disconnectBtnText}>{authError}</Text> : null}
 
