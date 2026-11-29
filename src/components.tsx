@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Linking, Modal, Pressable, ScrollView, Share,
-  Text, TextInput, TouchableOpacity, View,
+  Text, TextInput, TouchableOpacity, View, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { INLINE_MAP_CLEANUP_JS, styles } from './styles';
+import { buildInlineMapCleanupJs, styles } from './styles';
 import { CharacterMemory, ChatMessage, MapCardData, ModelOption } from './types';
 
 export function MessageCards({
@@ -15,6 +15,8 @@ export function MessageCards({
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
 }) {
+  const { height: winHeight } = useWindowDimensions();
+  const mapHeight = Math.round(Math.min(440, Math.max(240, winHeight * 0.36)));
   return (
     <>
       {message.mapCard && (
@@ -34,12 +36,12 @@ export function MessageCards({
             </TouchableOpacity>
           </View>
           <Text style={styles.cardSub}>{message.mapCard.label}</Text>
-          <View style={styles.inlineMapWrapper}>
+          <View style={[styles.inlineMapWrapper, { height: mapHeight }]}>
             <WebView
               source={{ uri: message.mapCard.url }}
-              style={styles.webview}
+              style={[styles.webview, { height: mapHeight }]}
               scrollEnabled={false}
-              injectedJavaScript={INLINE_MAP_CLEANUP_JS}
+              injectedJavaScript={buildInlineMapCleanupJs(mapHeight)}
             />
             <Pressable style={styles.mapTouchOverlay} onPress={() => onExpandMap(message.mapCard!)}>
               <View style={styles.expandBadge}>

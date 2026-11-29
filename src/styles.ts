@@ -1,6 +1,9 @@
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
-export const INLINE_MAP_CLEANUP_JS = "(function(){try{var st=document.createElement(\"style\");st.innerHTML=\"html,body,#root,#app,.leaflet-container{height:300px!important;min-height:300px!important;width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}button,.leaflet-control-container,input,aside,nav,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}\";document.head.appendChild(st);var fire=function(){window.dispatchEvent(new Event(\"resize\"));};fire();setTimeout(fire,300);setTimeout(fire,900);}catch(e){}})();true;";
+export function buildInlineMapCleanupJs(height: number): string {
+  const h = Math.round(height);
+  return `(function(){try{var st=document.createElement("style");st.innerHTML="html,body,#root,#root>div,main,[class*=map],[class*=Map],[class*=viewport],[class*=Viewport],.leaflet-container,.ol-viewport{height:${h}px!important;min-height:${h}px!important;max-height:${h}px!important;width:100%!important;top:0!important;bottom:0!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}header,nav,button,.leaflet-control-container,input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(st);var fix=function(){document.querySelectorAll("div,main,canvas").forEach(function(el){var r=el.getBoundingClientRect();if(r.width>200&&r.height>120&&r.height<${h - 2}){el.style.height="${h}px";el.style.minHeight="${h}px";el.style.top="0px";}});window.dispatchEvent(new Event("resize"));};fix();setTimeout(fix,250);setTimeout(fix,700);setTimeout(fix,1400);}catch(e){}})();true;`;
+}
 
 export const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#111317' },
@@ -91,8 +94,8 @@ export const styles = StyleSheet.create({
   cardTitle: { color: '#f5b041', fontWeight: '700', fontSize: 13, flex: 1 },
   cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
   cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
-  inlineMapWrapper: { height: 300, width: '100%', position: 'relative', backgroundColor: '#13161b' },
-  webview: { height: 300, width: "100%", backgroundColor: "#13161b" },
+  inlineMapWrapper: { width: '100%', position: 'relative', backgroundColor: '#13161b' },
+  webview: { width: '100%', backgroundColor: '#13161b' },
   mapTouchOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
@@ -209,9 +212,9 @@ export const styles = StyleSheet.create({
   mdHeading: { color: '#f5b041', fontSize: 15, fontWeight: '700', marginTop: 4 },
   mdBold: { fontWeight: '700', color: '#ffffff' },
   mdItalic: { fontStyle: 'italic', color: '#e2e8f0' },
-  mdCode: { backgroundColor: '#111317', color: '#f5b041', fontFamily: 'monospace', fontSize: 13 },
+  mdCode: { backgroundColor: '#111317', color: '#f5b041', fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace' }), fontSize: 13 },
   mdCodeBlock: { backgroundColor: '#111317', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#2c323b', marginVertical: 4 },
-  mdCodeBlockText: { color: '#e2e8f0', fontFamily: 'monospace', fontSize: 12, lineHeight: 17 },
+  mdCodeBlockText: { color: '#e2e8f0', fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace' }), fontSize: 12, lineHeight: 17 },
   mdListRow: { flexDirection: 'row', alignItems: 'flex-start', paddingLeft: 4, gap: 6 },
   mdBullet: { color: '#f5b041', fontSize: 14, lineHeight: 20, fontWeight: '700' },
   mdLink: { color: '#60a5fa', textDecorationLine: 'underline' },
