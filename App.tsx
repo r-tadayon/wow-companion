@@ -13,6 +13,7 @@ import {
   ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
 import { runAgentTurn } from './src/llm';
+import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
 import {
   AppPreferences, CharacterMemory, ChatMessage, EffortLevel, MapCardData,
@@ -223,7 +224,7 @@ function CompanionScreen() {
 
           {messages.map((m) => (
             <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
-              <Text style={styles.msgText}>{m.text}</Text>
+              <MarkdownText text={m.text} />
               <MessageCards message={m} onExpandMap={setExpandedMap} />
             </View>
           ))}

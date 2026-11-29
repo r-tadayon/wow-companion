@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native';
 
 export const INLINE_MAP_CLEANUP_JS =
-  '(function(){try{var s=document.createElement("style");s.innerHTML="html,body{overflow:hidden!important;touch-action:none!important;}input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search]{display:none!important;}";document.head.appendChild(s);}catch(e){}})();true;';
+  '(function(){try{var s=document.createElement("style");s.innerHTML="html,body,#root,#app{height:100vh!important;min-height:100vh!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}input,aside,nav,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(s);}catch(e){}})();true;';
 
 export const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#111317' },
@@ -92,8 +92,8 @@ export const styles = StyleSheet.create({
   cardTitle: { color: '#f5b041', fontWeight: '700', fontSize: 13, flex: 1 },
   cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
   cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
-  inlineMapWrapper: { height: 210, width: '100%', position: 'relative' },
-  webview: { flex: 1, width: '100%' },
+  inlineMapWrapper: { height: 300, width: '100%', position: 'relative', backgroundColor: '#13161b' },
+  webview: { flex: 1, width: '100%', backgroundColor: '#13161b' },
   mapTouchOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
@@ -206,4 +206,14 @@ export const styles = StyleSheet.create({
     borderRadius: 6,
   },
   disconnectBtnText: { color: '#fca5a5', fontSize: 12, fontWeight: '700' },
+  mdBlock: { gap: 4 },
+  mdHeading: { color: '#f5b041', fontSize: 15, fontWeight: '700', marginTop: 4 },
+  mdBold: { fontWeight: '700', color: '#ffffff' },
+  mdItalic: { fontStyle: 'italic', color: '#e2e8f0' },
+  mdCode: { backgroundColor: '#111317', color: '#f5b041', fontFamily: 'monospace', fontSize: 13 },
+  mdCodeBlock: { backgroundColor: '#111317', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#2c323b', marginVertical: 4 },
+  mdCodeBlockText: { color: '#e2e8f0', fontFamily: 'monospace', fontSize: 12, lineHeight: 17 },
+  mdListRow: { flexDirection: 'row', alignItems: 'flex-start', paddingLeft: 4, gap: 6 },
+  mdBullet: { color: '#f5b041', fontSize: 14, lineHeight: 20, fontWeight: '700' },
+  mdLink: { color: '#60a5fa', textDecorationLine: 'underline' },
 });
