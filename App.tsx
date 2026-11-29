@@ -1,40 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+  ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView,
+  Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
-  clearStoredApiKey,
-  DEFAULT_GEMINI_MODELS,
-  DEFAULT_PREFS,
-  loadPreferences,
-  loadStoredApiKey,
-  openGoogleAIStudio,
-  savePreferences,
-  saveStoredApiKey,
-  verifyAndFetchGoogleModels,
+  clearStoredApiKey, DEFAULT_GEMINI_MODELS, DEFAULT_PREFS,
+  loadPreferences, loadStoredApiKey, openGoogleAIStudio,
+  savePreferences, saveStoredApiKey, verifyAndFetchGoogleModels,
 } from './src/auth';
 import {
-  ExpandedMapModal,
-  MessageCards,
-  ModelPickerModal,
-  SettingsModal,
+  ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
 import { runAgentTurn } from './src/llm';
 import { styles } from './src/styles';
 import {
-  AppPreferences,
-  CharacterMemory,
-  ChatMessage,
-  EffortLevel,
-  MapCardData,
+  AppPreferences, CharacterMemory, ChatMessage, EffortLevel, MapCardData,
 } from './src/types';
 
 function formatHeaderSummary(m: CharacterMemory): string {
@@ -57,7 +38,6 @@ function CompanionScreen() {
   const [verifying, setVerifying] = useState(false);
   const [authError, setAuthError] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
-
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
@@ -77,7 +57,6 @@ function CompanionScreen() {
       setAuthLoaded(true);
     })();
   }, []);
-
   const updatePrefs = async (next: AppPreferences) => {
     setPrefs(next);
     await savePreferences(next);
@@ -115,13 +94,11 @@ function CompanionScreen() {
   const sendMessage = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? input).trim();
     if (!prompt || loading || !apiKey) return;
-
     const userMsg: ChatMessage = { id: String(Date.now()), role: 'user', text: prompt };
     const updatedHistory = [...messages, userMsg];
     setMessages(updatedHistory);
     setInput('');
     setLoading(true);
-
     try {
       const result = await runAgentTurn(apiKey, prefs, updatedHistory, updatePrefs);
       setMessages((prev) => [
@@ -144,7 +121,6 @@ function CompanionScreen() {
       setLoading(false);
     }
   };
-
   if (!authLoaded) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -167,13 +143,11 @@ function CompanionScreen() {
             1. Tap below to sign into Google AI Studio and copy your key.{'\n'}
             2. Paste it once—we verify your Google tier models and store it encrypted on your phone.
           </Text>
-
           <TouchableOpacity style={styles.modalBtn} onPress={openGoogleAIStudio}>
             <Text style={[styles.editBtn, { textAlign: 'center', paddingVertical: 4 }]}>
               Step 1: Open Google AI Studio ↗
             </Text>
           </TouchableOpacity>
-
           <Text style={styles.label}>Step 2: Paste Google AI Studio Key</Text>
           <TextInput
             style={styles.input}
@@ -184,9 +158,7 @@ function CompanionScreen() {
             value={keyDraft}
             onChangeText={setKeyDraft}
           />
-
           {authError ? <Text style={styles.disconnectBtnText}>{authError}</Text> : null}
-
           <TouchableOpacity
             style={styles.primaryBtn}
             disabled={verifying}
@@ -206,17 +178,12 @@ function CompanionScreen() {
   const activeModelMeta = models.find((m) => m.id === prefs.modelId) || models[0];
   const effortChoices: { id: EffortLevel; label: string }[] = activeModelMeta.supportsMax
     ? [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Med' },
-        { id: 'high', label: 'High' },
-        { id: 'max', label: 'Max' },
+        { id: 'low', label: 'Low' }, { id: 'medium', label: 'Med' },
+        { id: 'high', label: 'High' }, { id: 'max', label: 'Max' },
       ]
     : [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Med' },
-        { id: 'high', label: 'High' },
+        { id: 'low', label: 'Low' }, { id: 'medium', label: 'Med' }, { id: 'high', label: 'High' },
       ];
-
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
@@ -247,11 +214,7 @@ function CompanionScreen() {
                 "I'm a Lv.30 Alliance Night Elf Resto Druid on US PvP with Herbalism & Alchemy",
                 'What should I focus on next for gold and leveling?',
               ].map((sample) => (
-                <TouchableOpacity
-                  key={sample}
-                  style={styles.chip}
-                  onPress={() => sendMessage(sample)}
-                >
+                <TouchableOpacity key={sample} style={styles.chip} onPress={() => sendMessage(sample)}>
                   <Text style={styles.chipText}>{sample}</Text>
                 </TouchableOpacity>
               ))}
@@ -259,10 +222,7 @@ function CompanionScreen() {
           )}
 
           {messages.map((m) => (
-            <View
-              key={m.id}
-              style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}
-            >
+            <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
               <Text style={styles.msgText}>{m.text}</Text>
               <MessageCards message={m} onExpandMap={setExpandedMap} />
             </View>
@@ -270,12 +230,10 @@ function CompanionScreen() {
 
           {loading && <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />}
         </ScrollView>
-
         <View style={styles.controlBar}>
           <TouchableOpacity style={styles.modelBtn} onPress={() => setModelPickerOpen(true)}>
             <Text style={styles.modelBtnText}>{activeModelMeta.label} ▾</Text>
           </TouchableOpacity>
-
           <View style={styles.effortGroup}>
             {effortChoices.map((item) => {
               const active = prefs.effort === item.id;

@@ -40,21 +40,15 @@ export async function runAgentTurn(
     role: m.role === 'user' ? 'user' : 'model',
     parts: [{ text: m.text }],
   }));
-
   for (let step = 0; step < 4; step++) {
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: buildSystemPrompt(activePrefs.memory) }] },
         contents,
         tools: GEMINI_TOOLS,
-        generationConfig: {
-          thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort),
-        },
+        generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
       }),
     });
 
@@ -68,17 +62,12 @@ export async function runAgentTurn(
     const fnCalls = parts.filter((p: any) => p.functionCall);
 
     if (fnCalls.length === 0) {
-      finalReply = parts
-        .filter((p: any) => p.text && !p.thought)
-        .map((p: any) => p.text)
-        .join('')
-        .trim();
+      finalReply = parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join('').trim();
       break;
     }
 
     contents.push({ role: 'model', parts });
     const fnResponseParts: any[] = [];
-
     for (const fnPart of fnCalls) {
       const { name, args } = fnPart.functionCall;
       const result = await executeToolCall(name, args || {}, activePrefs.memory);
@@ -89,12 +78,8 @@ export async function runAgentTurn(
       if (result.mapCard) attachedMap = result.mapCard;
       if (result.talentCard) attachedTalent = result.talentCard;
       if (result.auctionCard) attachedAuction = result.auctionCard;
-
-      fnResponseParts.push({
-        functionResponse: { name, response: result.toolOutput },
-      });
+      fnResponseParts.push({ functionResponse: { name, response: result.toolOutput } });
     }
-
     contents.push({ role: 'user', parts: fnResponseParts });
   }
 
@@ -102,10 +87,5 @@ export async function runAgentTurn(
     finalReply = `${attachedMap.label} is in ${attachedMap.zone} (${attachedMap.x}, ${attachedMap.y}). Tap the map below to expand.`;
   }
 
-  return {
-    reply: finalReply || 'Updated.',
-    mapCard: attachedMap,
-    talentCard: attachedTalent,
-    auctionCard: attachedAuction,
-  };
+  return { reply: finalReply || 'Updated.', mapCard: attachedMap, talentCard: attachedTalent, auctionCard: attachedAuction };
 }

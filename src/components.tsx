@@ -1,14 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Linking,
-  Modal,
-  Pressable,
-  ScrollView,
-  Share,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+  Linking, Modal, Pressable, ScrollView, Share,
+  Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -107,19 +100,11 @@ export function ExpandedMapModal({ map, onClose }: { map: MapCardData | null; on
     </Modal>
   );
 }
-
 export function ModelPickerModal({
-  visible,
-  models,
-  selectedModel,
-  onSelect,
-  onClose,
+  visible, models, selectedModel, onSelect, onClose,
 }: {
-  visible: boolean;
-  models: ModelOption[];
-  selectedModel: string;
-  onSelect: (id: string) => void;
-  onClose: () => void;
+  visible: boolean; models: ModelOption[]; selectedModel: string;
+  onSelect: (id: string) => void; onClose: () => void;
 }) {
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -137,10 +122,7 @@ export function ModelPickerModal({
               <TouchableOpacity
                 key={opt.id}
                 style={[styles.modelOptionCard, active && styles.modelOptionActive]}
-                onPress={() => {
-                  onSelect(opt.id);
-                  onClose();
-                }}
+                onPress={() => { onSelect(opt.id); onClose(); }}
               >
                 <View style={styles.cardHeaderRow}>
                   <Text style={styles.cardTitle}>{opt.label}</Text>
@@ -157,19 +139,11 @@ export function ModelPickerModal({
 }
 
 export function SettingsModal({
-  visible,
-  apiKey,
-  memory,
-  onSaveMemory,
-  onDisconnect,
-  onClose,
+  visible, apiKey, memory, onSaveMemory, onDisconnect, onClose,
 }: {
-  visible: boolean;
-  apiKey: string;
-  memory: CharacterMemory;
+  visible: boolean; apiKey: string; memory: CharacterMemory;
   onSaveMemory: (nextMemory: CharacterMemory) => void;
-  onDisconnect: () => void;
-  onClose: () => void;
+  onDisconnect: () => void; onClose: () => void;
 }) {
   const [draft, setDraft] = useState<CharacterMemory>(memory);
   const [profInput, setProfInput] = useState('');
@@ -184,7 +158,6 @@ export function SettingsModal({
   }, [visible, memory]);
 
   const maskedKey = apiKey.length > 8 ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : '••••••••';
-
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -205,10 +178,7 @@ export function SettingsModal({
               <Text style={styles.disconnectBtnText}>Disconnect</Text>
             </TouchableOpacity>
           </View>
-
-          <Text style={styles.subtitle}>
-            Your companion updates character memory automatically during chat, or you can edit it below.
-          </Text>
+          <Text style={styles.subtitle}>Companion updates memory in chat, or edit below.</Text>
           <View style={styles.row}>
             <View style={styles.halfCol}>
               <Text style={styles.label}>Faction</Text>
@@ -236,16 +206,7 @@ export function SettingsModal({
             </View>
             <View style={styles.halfCol}>
               <Text style={styles.label}>Region & Ruleset</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g., US / PvP"
-                placeholderTextColor="#555"
-                value={[draft.region, draft.ruleset].filter(Boolean).join(' ')}
-                onChangeText={(v) => {
-                  const [reg = '', rul = ''] = v.split(/\s+/);
-                  setDraft({ ...draft, region: reg, ruleset: rul });
-                }}
-              />
+              <TextInput style={styles.input} placeholder="e.g., US / PvP" placeholderTextColor="#555" value={[draft.region, draft.ruleset].filter(Boolean).join(' ')} onChangeText={(v) => { const [reg = '', rul = ''] = v.split(/\s+/); setDraft({ ...draft, region: reg, ruleset: rul }); }} />
             </View>
           </View>
           <Text style={styles.label}>Professions (comma-separated)</Text>
@@ -254,25 +215,9 @@ export function SettingsModal({
           <TextInput style={styles.input} placeholder="e.g., Solo questing, dungeon healing" placeholderTextColor="#555" value={draft.playstyle} onChangeText={(v) => setDraft({ ...draft, playstyle: v })} />
           <Text style={styles.label}>Current Goals (comma-separated)</Text>
           <TextInput style={styles.input} placeholder="e.g., Hit 40 for mount, Level Cooking" placeholderTextColor="#555" value={goalsInput} onChangeText={setGoalsInput} />
-
           <TouchableOpacity
             style={styles.primaryBtn}
-            onPress={() =>
-              onSaveMemory({
-                ...draft,
-                faction: draft.faction.trim(),
-                race: draft.race.trim(),
-                charClass: draft.charClass.trim(),
-                spec: draft.spec.trim(),
-                level: draft.level.trim(),
-                region: draft.region.trim(),
-                ruleset: draft.ruleset.trim(),
-                professions: profInput.split(',').map((s) => s.trim()).filter(Boolean),
-                playstyle: draft.playstyle.trim(),
-                goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean),
-                notes: draft.notes.trim(),
-              })
-            }
+            onPress={() => onSaveMemory({ ...draft, faction: draft.faction.trim(), race: draft.race.trim(), charClass: draft.charClass.trim(), spec: draft.spec.trim(), level: draft.level.trim(), region: draft.region.trim(), ruleset: draft.ruleset.trim(), professions: profInput.split(',').map((s) => s.trim()).filter(Boolean), playstyle: draft.playstyle.trim(), goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean), notes: draft.notes.trim() })}
           >
             <Text style={styles.primaryBtnText}>Save Memory</Text>
           </TouchableOpacity>
