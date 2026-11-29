@@ -15,8 +15,8 @@ export function MessageCards({
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
 }) {
-  const { height: winHeight } = useWindowDimensions();
-  const mapHeight = Math.round(Math.min(440, Math.max(240, winHeight * 0.36)));
+  const { width: winWidth } = useWindowDimensions();
+  const mapHeight = Math.round(Math.min(420, Math.max(195, (winWidth - 52) * 0.67)));
   return (
     <>
       {message.mapCard && (
@@ -39,8 +39,10 @@ export function MessageCards({
           <View style={[styles.inlineMapWrapper, { height: mapHeight }]}>
             <WebView
               source={{ uri: message.mapCard.url }}
-              style={[styles.webview, { height: mapHeight }]}
+              style={styles.webview}
+              containerStyle={styles.webview}
               scrollEnabled={false}
+              injectedJavaScriptBeforeContentLoaded={buildInlineMapCleanupJs(mapHeight)}
               injectedJavaScript={buildInlineMapCleanupJs(mapHeight)}
             />
             <Pressable style={styles.mapTouchOverlay} onPress={() => onExpandMap(message.mapCard!)}>

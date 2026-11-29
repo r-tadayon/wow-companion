@@ -2,7 +2,7 @@ import { Platform, StyleSheet } from 'react-native';
 
 export function buildInlineMapCleanupJs(height: number): string {
   const h = Math.round(height);
-  return `(function(){try{var st=document.createElement("style");st.innerHTML="html,body,#root,#root>div,main,[class*=map],[class*=Map],[class*=viewport],[class*=Viewport],.leaflet-container,.ol-viewport{height:${h}px!important;min-height:${h}px!important;max-height:${h}px!important;width:100%!important;top:0!important;bottom:0!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}header,nav,button,.leaflet-control-container,input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(st);var fix=function(){document.querySelectorAll("div,main,canvas").forEach(function(el){var r=el.getBoundingClientRect();if(r.width>200&&r.height>120&&r.height<${h - 2}){el.style.height="${h}px";el.style.minHeight="${h}px";el.style.top="0px";}});window.dispatchEvent(new Event("resize"));};fix();setTimeout(fix,250);setTimeout(fix,700);setTimeout(fix,1400);}catch(e){}})();true;`;
+  return `(function(){try{var st=document.createElement("style");st.innerHTML="html,body,#root,#app,.leaflet-container,.ol-viewport{height:${h}px!important;min-height:${h}px!important;width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}header,nav,button,.leaflet-control-container,input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(st);var fire=function(){window.dispatchEvent(new Event("resize"));};fire();setTimeout(fire,250);setTimeout(fire,750);}catch(e){}})();true;`;
 }
 
 export const styles = StyleSheet.create({
@@ -95,7 +95,7 @@ export const styles = StyleSheet.create({
   cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
   cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
   inlineMapWrapper: { width: '100%', position: 'relative', backgroundColor: '#13161b' },
-  webview: { width: '100%', backgroundColor: '#13161b' },
+  webview: { flex: 1, width: "100%", backgroundColor: "#13161b" },
   mapTouchOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
