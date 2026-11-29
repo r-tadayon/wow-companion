@@ -1,11 +1,20 @@
-export type Profile = {
-  apiKey: string;
+export type CharacterMemory = {
   faction: string;
+  race: string;
   charClass: string;
   spec: string;
   level: string;
   region: string;
   ruleset: string;
+  professions: string[];
+  playstyle: string;
+  goals: string[];
+  notes: string;
+};
+
+export type StoredAppState = {
+  apiKey: string;
+  memory: CharacterMemory;
 };
 
 export type MapCardData = {

@@ -2,11 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   ScrollView,
-  Share,
-  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
@@ -14,75 +11,86 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { WebView } from 'react-native-webview';
+import { ExpandedMapModal, MemoryModal, MessageCards } from './src/components';
+import { styles } from './src/styles';
 import {
   buildSystemPrompt,
+  EMPTY_MEMORY,
   executeToolCall,
   GEMINI_TOOLS,
 } from './src/tools';
 import {
   AuctionCardData,
+  CharacterMemory,
   ChatMessage,
   MapCardData,
-  Profile,
+  StoredAppState,
   TalentCardData,
 } from './src/types';
 
-const STORAGE_KEY = 'wow_forever_profile_v1';
+const STORAGE_KEY = 'wow_forever_state_v2';
 
-const DEFAULT_PROFILE: Profile = {
-  apiKey: '',
-  faction: 'Alliance',
-  charClass: 'Druid',
-  spec: 'Restoration',
-  level: '60',
-  region: 'US',
-  ruleset: 'PvP',
-};
+function formatHeaderSummary(m: CharacterMemory): string {
+  const parts: string[] = [];
+  if (m.level) parts.push(`Lv.${m.level}`);
+  if (m.faction) parts.push(m.faction);
+  if (m.race) parts.push(m.race);
+  if (m.spec) parts.push(m.spec);
+  if (m.charClass) parts.push(m.charClass);
+  const realm = [m.region, m.ruleset].filter(Boolean).join(' ');
+  const main = parts.join(' ');
+  if (main && realm) return `${main} (${realm})`;
+  if (main) return main;
+  if (realm) return realm;
+  return 'WoW Forever Companion';
+}
 
 function CompanionScreen() {
-  const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE);
-  const [setupComplete, setSetupComplete] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [memory, setMemory] = useState<CharacterMemory>(EMPTY_MEMORY);
+  const [hasKey, setHasKey] = useState(false);
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<ScrollView | null>(null);
+
+  const persistState = async (nextKey: string, nextMemory: CharacterMemory) => {
+    try {
+      const payload: StoredAppState = { apiKey: nextKey, memory: nextMemory };
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Continue in-memory if storage write fails
+    }
+  };
 
   useEffect(() => {
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const saved = JSON.parse(raw) as Partial<Profile>;
-          if (saved.apiKey) {
-            setProfile({ ...DEFAULT_PROFILE, ...saved });
-            setSetupComplete(true);
+          const parsed = JSON.parse(raw) as Partial<StoredAppState>;
+          if (parsed.apiKey) {
+            setApiKey(parsed.apiKey);
+            setHasKey(true);
+          }
+          if (parsed.memory) {
+            setMemory({ ...EMPTY_MEMORY, ...parsed.memory });
           }
         }
       } catch {
-        // Fall back to in-memory state if storage is unavailable
+        // Ignore storage read error
       }
     })();
   }, []);
 
-  const saveProfile = async () => {
-    if (!profile.apiKey.trim()) return;
-    const cleaned: Profile = {
-      apiKey: profile.apiKey.trim(),
-      faction: profile.faction.trim(),
-      charClass: profile.charClass.trim(),
-      spec: profile.spec.trim(),
-      level: profile.level.trim(),
-      region: profile.region.trim(),
-      ruleset: profile.ruleset.trim(),
-    };
-    setProfile(cleaned);
-    try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
-    } catch {
-      // Continue in-memory if persistence is unavailable
-    }
-    setSetupComplete(true);
+  const saveInitialKey = async () => {
+    const trimmed = apiKey.trim();
+    if (!trimmed) return;
+    setApiKey(trimmed);
+    setHasKey(true);
+    await persistState(trimmed, memory);
   };
 
   const sendMessage = async (overridePrompt?: string) => {
@@ -104,20 +112,21 @@ function CompanionScreen() {
         parts: [{ text: m.text }],
       }));
 
+      let activeMemory = memory;
       let attachedMap: MapCardData | undefined;
       let attachedTalent: TalentCardData | undefined;
       let attachedAuction: AuctionCardData | undefined;
       let finalReply = '';
 
-      for (let step = 0; step < 3; step++) {
+      for (let step = 0; step < 4; step++) {
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-goog-api-key': profile.apiKey.trim(),
+            'x-goog-api-key': apiKey.trim(),
           },
           body: JSON.stringify({
-            systemInstruction: { parts: [{ text: buildSystemPrompt(profile) }] },
+            systemInstruction: { parts: [{ text: buildSystemPrompt(activeMemory) }] },
             contents,
             tools: GEMINI_TOOLS,
           }),
@@ -142,20 +151,26 @@ function CompanionScreen() {
 
         for (const fnPart of fnCalls) {
           const { name, args } = fnPart.functionCall;
-          const result = await executeToolCall(name, args || {}, profile);
+          const result = await executeToolCall(name, args || {}, activeMemory);
+          if (result.updatedMemory) {
+            activeMemory = result.updatedMemory;
+            setMemory(activeMemory);
+            await persistState(apiKey.trim(), activeMemory);
+          }
           if (result.mapCard) attachedMap = result.mapCard;
           if (result.talentCard) attachedTalent = result.talentCard;
           if (result.auctionCard) attachedAuction = result.auctionCard;
 
           fnResponseParts.push({
-            functionResponse: {
-              name,
-              response: result.toolOutput,
-            },
+            functionResponse: { name, response: result.toolOutput },
           });
         }
 
         contents.push({ role: 'user', parts: fnResponseParts });
+      }
+
+      if (!finalReply && attachedMap) {
+        finalReply = `${attachedMap.label} is located in ${attachedMap.zone} at (${attachedMap.x}, ${attachedMap.y}). Tap the map below to expand and zoom.`;
       }
 
       setMessages((prev) => [
@@ -163,7 +178,7 @@ function CompanionScreen() {
         {
           id: String(Date.now() + 1),
           role: 'assistant',
-          text: finalReply || 'Done.',
+          text: finalReply || 'Updated.',
           mapCard: attachedMap,
           talentCard: attachedTalent,
           auctionCard: attachedAuction,
@@ -179,15 +194,15 @@ function CompanionScreen() {
     }
   };
 
-  if (!setupComplete) {
+  if (!hasKey) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-        <ScrollView contentContainerStyle={styles.setupContainer}>
+        <View style={styles.onboardingBox}>
           <Text style={styles.title}>WoW Forever Companion</Text>
           <Text style={styles.subtitle}>
-            Your API key and character profile are saved locally on your device.
+            Paste your Google AI Studio API key to begin. Your companion will learn your character’s
+            race, class, professions, and goals naturally as you chat.
           </Text>
-
           <Text style={styles.label}>Google AI Studio API Key</Text>
           <TextInput
             style={styles.input}
@@ -195,72 +210,13 @@ function CompanionScreen() {
             placeholderTextColor="#6c757d"
             secureTextEntry
             autoCapitalize="none"
-            value={profile.apiKey}
-            onChangeText={(v) => setProfile({ ...profile, apiKey: v })}
+            value={apiKey}
+            onChangeText={setApiKey}
           />
-
-          <View style={styles.row}>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Faction</Text>
-              <TextInput
-                style={styles.input}
-                value={profile.faction}
-                onChangeText={(v) => setProfile({ ...profile, faction: v })}
-              />
-            </View>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Level</Text>
-              <TextInput
-                style={styles.input}
-                keyboardType="numeric"
-                value={profile.level}
-                onChangeText={(v) => setProfile({ ...profile, level: v })}
-              />
-            </View>
-          </View>
-
-          <View style={styles.row}>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Class</Text>
-              <TextInput
-                style={styles.input}
-                value={profile.charClass}
-                onChangeText={(v) => setProfile({ ...profile, charClass: v })}
-              />
-            </View>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Spec</Text>
-              <TextInput
-                style={styles.input}
-                value={profile.spec}
-                onChangeText={(v) => setProfile({ ...profile, spec: v })}
-              />
-            </View>
-          </View>
-
-          <View style={styles.row}>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Region (US / EU)</Text>
-              <TextInput
-                style={styles.input}
-                value={profile.region}
-                onChangeText={(v) => setProfile({ ...profile, region: v })}
-              />
-            </View>
-            <View style={styles.halfCol}>
-              <Text style={styles.label}>Ruleset (PvP / PvE)</Text>
-              <TextInput
-                style={styles.input}
-                value={profile.ruleset}
-                onChangeText={(v) => setProfile({ ...profile, ruleset: v })}
-              />
-            </View>
-          </View>
-
-          <TouchableOpacity style={styles.primaryBtn} onPress={saveProfile}>
-            <Text style={styles.primaryBtnText}>Save Character & Launch</Text>
+          <TouchableOpacity style={styles.primaryBtn} onPress={saveInitialKey}>
+            <Text style={styles.primaryBtnText}>Launch Companion</Text>
           </TouchableOpacity>
-        </ScrollView>
+        </View>
       </SafeAreaView>
     );
   }
@@ -272,12 +228,11 @@ function CompanionScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={styles.header}>
-          <Text style={styles.headerText}>
-            Lv.{profile.level} {profile.faction} {profile.spec} {profile.charClass} ({profile.region}{' '}
-            {profile.ruleset})
+          <Text style={styles.headerText} numberOfLines={1}>
+            {formatHeaderSummary(memory)}
           </Text>
-          <TouchableOpacity onPress={() => setSetupComplete(false)}>
-            <Text style={styles.editBtn}>Profile</Text>
+          <TouchableOpacity style={styles.memoryPill} onPress={() => setMemoryModalOpen(true)}>
+            <Text style={styles.editBtn}>Memory</Text>
           </TouchableOpacity>
         </View>
 
@@ -285,15 +240,18 @@ function CompanionScreen() {
           ref={scrollRef}
           style={styles.chatArea}
           contentContainerStyle={styles.chatContent}
+          keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
         >
           {messages.length === 0 && (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>Try asking:</Text>
+              <Text style={styles.emptyTitle}>
+                Tell me about your character or ask a question:
+              </Text>
               {[
                 'Where can I get spices in Darnassus?',
-                'Check Arcanite Bar auction prices',
-                'Build a level 60 PvP talent tree for my spec',
+                "I'm a Lv.30 Alliance Night Elf Resto Druid on US PvP with Herbalism & Alchemy",
+                'What should I focus on next for gold and leveling?',
               ].map((sample) => (
                 <TouchableOpacity
                   key={sample}
@@ -312,75 +270,7 @@ function CompanionScreen() {
               style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}
             >
               <Text style={styles.msgText}>{m.text}</Text>
-
-              {m.mapCard && (
-                <View style={styles.card}>
-                  <View style={styles.cardHeaderRow}>
-                    <Text style={styles.cardTitle}>
-                      {m.mapCard.zone} ({m.mapCard.x}, {m.mapCard.y})
-                    </Text>
-                    <View style={styles.cardActionsRow}>
-                      <TouchableOpacity
-                        onPress={() =>
-                          Share.share({
-                            message: `/way ${m.mapCard!.x} ${m.mapCard!.y} ${m.mapCard!.label}`,
-                          })
-                        }
-                      >
-                        <Text style={styles.cardAction}>Share /way</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity onPress={() => Linking.openURL(m.mapCard!.url)}>
-                        <Text style={styles.cardAction}>Full Map</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                  <Text style={styles.cardSub}>{m.mapCard.label}</Text>
-                  <WebView
-                    source={{ uri: m.mapCard.url }}
-                    style={styles.webview}
-                    nestedScrollEnabled
-                  />
-                </View>
-              )}
-
-              {m.talentCard && (
-                <View style={styles.card}>
-                  <View style={styles.cardHeaderRow}>
-                    <Text style={styles.cardTitle}>
-                      {m.talentCard.charClass}: {m.talentCard.title}
-                    </Text>
-                    <Text style={styles.badge}>{m.talentCard.split}</Text>
-                  </View>
-                  <Text style={styles.cardSub}>{m.talentCard.notes}</Text>
-                  <TouchableOpacity
-                    style={styles.linkBtn}
-                    onPress={() => Linking.openURL(m.talentCard!.url)}
-                  >
-                    <Text style={styles.linkBtnText}>Open WoW Forever Talent Calculator</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {m.auctionCard && (
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>AH: {m.auctionCard.itemName}</Text>
-                  <Text style={styles.cardSub}>{m.auctionCard.summary}</Text>
-                  <View style={styles.splitBtnRow}>
-                    <TouchableOpacity
-                      style={[styles.linkBtn, styles.flex]}
-                      onPress={() => Linking.openURL(m.auctionCard!.url)}
-                    >
-                      <Text style={styles.linkBtnText}>BootyBayBroker</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.linkBtn, styles.flex, styles.leftDivider]}
-                      onPress={() => Linking.openURL(m.auctionCard!.altUrl)}
-                    >
-                      <Text style={styles.linkBtnText}>ForeverGoblin</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
+              <MessageCards message={m} onExpandMap={setExpandedMap} />
             </View>
           ))}
 
@@ -400,6 +290,20 @@ function CompanionScreen() {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+
+      <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
+      <MemoryModal
+        visible={memoryModalOpen}
+        apiKey={apiKey}
+        memory={memory}
+        onClose={() => setMemoryModalOpen(false)}
+        onSave={async (nextKey, nextMemory) => {
+          if (nextKey) setApiKey(nextKey);
+          setMemory(nextMemory);
+          await persistState(nextKey || apiKey, nextMemory);
+          setMemoryModalOpen(false);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -411,121 +315,3 @@ export default function App() {
     </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#111317',
-  },
-  flex: { flex: 1 },
-  setupContainer: { padding: 20, gap: 10 },
-  title: { color: '#f5b041', fontSize: 22, fontWeight: '700' },
-  subtitle: { color: '#9aa4b2', fontSize: 13, marginBottom: 8 },
-  label: { color: '#cbd5e1', fontSize: 12, fontWeight: '600', marginTop: 4 },
-  input: {
-    backgroundColor: '#1c2026',
-    color: '#fff',
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#2c323b',
-  },
-  row: { flexDirection: 'row', gap: 10 },
-  halfCol: { flex: 1 },
-  primaryBtn: {
-    backgroundColor: '#f5b041',
-    padding: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 14,
-  },
-  primaryBtnText: { color: '#111317', fontWeight: '700', fontSize: 14 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 12,
-    backgroundColor: '#181b20',
-    borderBottomWidth: 1,
-    borderBottomColor: '#262b33',
-  },
-  headerText: { color: '#f5b041', fontSize: 12, fontWeight: '700', flex: 1 },
-  editBtn: { color: '#60a5fa', fontWeight: '600', marginLeft: 8 },
-  chatArea: { flex: 1 },
-  chatContent: { padding: 12 },
-  emptyBox: { marginTop: 20, gap: 10 },
-  emptyTitle: { color: '#9aa4b2', fontSize: 13, fontWeight: '600' },
-  chip: {
-    backgroundColor: '#1c2026',
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#2c323b',
-  },
-  chipText: { color: '#e2e8f0', fontSize: 13 },
-  bubble: { padding: 12, borderRadius: 10, marginBottom: 12, maxWidth: '95%' },
-  userBubble: { backgroundColor: '#1e3a5f', alignSelf: 'flex-end' },
-  botBubble: { backgroundColor: '#1c2026', alignSelf: 'flex-start' },
-  msgText: { color: '#f8fafc', fontSize: 14, lineHeight: 20 },
-  card: {
-    marginTop: 10,
-    backgroundColor: '#13161b',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#2f3640',
-    overflow: 'hidden',
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingTop: 8,
-  },
-  cardActionsRow: { flexDirection: 'row', gap: 12 },
-  cardTitle: { color: '#f5b041', fontWeight: '700', fontSize: 13, flex: 1 },
-  cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
-  cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
-  badge: {
-    backgroundColor: '#262b33',
-    color: '#f5b041',
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  webview: { height: 260, width: '100%' },
-  splitBtnRow: { flexDirection: 'row' },
-  leftDivider: { borderLeftWidth: 1, borderLeftColor: '#2f3640' },
-  linkBtn: {
-    backgroundColor: '#262b33',
-    padding: 10,
-    alignItems: 'center',
-    borderTopWidth: 1,
-    borderTopColor: '#2f3640',
-  },
-  linkBtnText: { color: '#60a5fa', fontWeight: '600', fontSize: 12 },
-  inputBar: {
-    flexDirection: 'row',
-    padding: 10,
-    backgroundColor: '#181b20',
-    gap: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#262b33',
-  },
-  chatInput: {
-    flex: 1,
-    backgroundColor: '#22262e',
-    color: '#fff',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  sendBtn: {
-    backgroundColor: '#f5b041',
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-    borderRadius: 8,
-  },
-});

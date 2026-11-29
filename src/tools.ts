@@ -1,9 +1,23 @@
 import {
   AuctionCardData,
+  CharacterMemory,
   MapCardData,
-  Profile,
   TalentCardData,
 } from './types';
+
+export const EMPTY_MEMORY: CharacterMemory = {
+  faction: '',
+  race: '',
+  charClass: '',
+  spec: '',
+  level: '',
+  region: '',
+  ruleset: '',
+  professions: [],
+  playstyle: '',
+  goals: [],
+  notes: '',
+};
 
 const ZONE_UIMAP_IDS: Record<string, number> = {
   stormwind: 1453,
@@ -52,11 +66,11 @@ const ZONE_UIMAP_IDS: Record<string, number> = {
   'hillsbrad foothills': 1424,
   'arathi highlands': 1417,
   'alterac mountains': 1416,
-  'hinterlands': 1425,
+  hinterlands: 1425,
   'the hinterlands': 1425,
   'western plaguelands': 1422,
   'eastern plaguelands': 1423,
-  'badlands': 1418,
+  badlands: 1418,
   'searing gorge': 1427,
   'burning steppes': 1428,
   'swamp of sorrows': 1435,
@@ -66,6 +80,44 @@ const ZONE_UIMAP_IDS: Record<string, number> = {
 export const GEMINI_TOOLS = [
   {
     functionDeclarations: [
+      {
+        name: 'update_character_memory',
+        description:
+          'Save or update persistent facts about the user’s WoW Forever character and preferences whenever they state or change their faction, race, class, spec, level, region, ruleset, professions, playstyle, or goals.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            faction: { type: 'STRING', description: 'Alliance or Horde' },
+            race: { type: 'STRING', description: 'Character race, e.g., Night Elf, Undead' },
+            char_class: { type: 'STRING', description: 'Character class, e.g., Druid, Warrior' },
+            spec: { type: 'STRING', description: 'Specialization, e.g., Restoration, Arms' },
+            level: { type: 'STRING', description: 'Current character level, e.g., 30 or 60' },
+            region: { type: 'STRING', description: 'Server region, e.g., US or EU' },
+            ruleset: { type: 'STRING', description: 'Realm ruleset, e.g., PvP, PvE, or RP-PvP' },
+            professions: {
+              type: 'ARRAY',
+              items: { type: 'STRING' },
+              description:
+                'Full updated list of primary and secondary professions, e.g., ["Herbalism", "Alchemy", "Cooking"]',
+            },
+            playstyle: {
+              type: 'STRING',
+              description:
+                'How the user likes to play, e.g., Solo leveling, dungeon healing, world PvP, gold farming',
+            },
+            goals: {
+              type: 'ARRAY',
+              items: { type: 'STRING' },
+              description:
+                'Current short- or long-term goals, e.g., ["Hit level 40 for mount", "Level Cooking"]',
+            },
+            notes: {
+              type: 'STRING',
+              description: 'Any extra persistent context worth remembering across sessions',
+            },
+          },
+        },
+      },
       {
         name: 'show_map_pin',
         description:
@@ -132,27 +184,75 @@ export const GEMINI_TOOLS = [
   },
 ];
 
-export function buildSystemPrompt(profile: Profile): string {
+export function buildSystemPrompt(m: CharacterMemory): string {
+  const knownLines = [
+    `Faction: ${m.faction || '(unknown)'}`,
+    `Race: ${m.race || '(unknown)'}`,
+    `Class: ${m.charClass || '(unknown)'}`,
+    `Spec: ${m.spec || '(unknown)'}`,
+    `Level: ${m.level || '(unknown)'}`,
+    `Region / Ruleset: ${[m.region, m.ruleset].filter(Boolean).join(' ') || '(unknown)'}`,
+    `Professions: ${m.professions.length ? m.professions.join(', ') : '(unknown)'}`,
+    `Playstyle: ${m.playstyle || '(unknown)'}`,
+    `Goals: ${m.goals.length ? m.goals.join('; ') : '(unknown)'}`,
+    m.notes ? `Notes: ${m.notes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return [
     'You are an expert World of Warcraft: Forever (Classic+) mobile companion.',
-    `Active Character Profile: Level ${profile.level} ${profile.faction} ${profile.spec} ${profile.charClass} | Region: ${profile.region} | Ruleset: ${profile.ruleset}.`,
+    '--- SAVED CHARACTER & PLAYER MEMORY ---',
+    knownLines,
+    '---------------------------------------',
     'Core Rules:',
-    '1. Tailor all advice (vendors, flight paths, quests, auction prices, talents) to the user’s saved faction, class, spec, level, region, and ruleset.',
-    '2. Whenever the user asks where an NPC, vendor, item source, trainer, or quest objective is located, ALWAYS call `show_map_pin` with accurate in-game zone coordinates (0–100) so an interactive pinned map renders in chat.',
-    '3. Keep text responses concise and mobile-friendly—let the map, talent, and auction cards carry the visual details.',
+    '1. Autonomous Memory: Whenever the user mentions or updates their faction, race, class, spec, level, region, ruleset, professions, playstyle, or goals, immediately call `update_character_memory` so it persists across future sessions.',
+    '2. Organic Context Gathering: Never bombard the user with a multi-question survey. Only ask for missing context when it directly matters to their question (for example, ask faction/level if they ask where to quest, or ask professions if they ask how to make gold). Once they answer, store it via `update_character_memory`.',
+    '3. Maps & Directions: Whenever the user asks where an NPC, vendor, item source, trainer, or quest objective is located, ALWAYS call `show_map_pin` with accurate in-game coordinates (0-100), AND write a concise text explanation naming the NPC, district/landmark, and brief directions.',
+    '4. Mobile Brevity: Keep text responses scannable and concise for a phone screen.',
   ].join('\n');
 }
 
 export async function executeToolCall(
   name: string,
   args: Record<string, any>,
-  profile: Profile
+  memory: CharacterMemory
 ): Promise<{
   toolOutput: Record<string, any>;
+  updatedMemory?: CharacterMemory;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;
   auctionCard?: AuctionCardData;
 }> {
+  if (name === 'update_character_memory') {
+    const nextMemory: CharacterMemory = {
+      faction: args.faction !== undefined ? String(args.faction).trim() : memory.faction,
+      race: args.race !== undefined ? String(args.race).trim() : memory.race,
+      charClass: args.char_class !== undefined ? String(args.char_class).trim() : memory.charClass,
+      spec: args.spec !== undefined ? String(args.spec).trim() : memory.spec,
+      level: args.level !== undefined ? String(args.level).trim() : memory.level,
+      region: args.region !== undefined ? String(args.region).trim() : memory.region,
+      ruleset: args.ruleset !== undefined ? String(args.ruleset).trim() : memory.ruleset,
+      professions: Array.isArray(args.professions)
+        ? args.professions.map((p: any) => String(p).trim()).filter(Boolean)
+        : memory.professions,
+      playstyle: args.playstyle !== undefined ? String(args.playstyle).trim() : memory.playstyle,
+      goals: Array.isArray(args.goals)
+        ? args.goals.map((g: any) => String(g).trim()).filter(Boolean)
+        : memory.goals,
+      notes: args.notes !== undefined ? String(args.notes).trim() : memory.notes,
+    };
+
+    return {
+      toolOutput: {
+        status: 'saved_to_device_memory',
+        savedMemory: nextMemory,
+        instruction: 'Continue answering the user’s request naturally using this updated context.',
+      },
+      updatedMemory: nextMemory,
+    };
+  }
+
   if (name === 'show_map_pin') {
     const zoneName = String(args.zone || 'Darnassus');
     const uimapId = ZONE_UIMAP_IDS[zoneName.toLowerCase().trim()] ?? 1453;
@@ -161,7 +261,7 @@ export async function executeToolCall(
     const label = String(args.label || 'Pinned Location');
     const rawType = String(args.pin_type || '').toLowerCase().trim();
     const pinType = ['q', 't', 'k', 'f'].includes(rawType) ? rawType : '';
-    const factionParam = profile.faction.toLowerCase().includes('horde') ? 'horde' : 'alliance';
+    const factionParam = memory.faction.toLowerCase().includes('horde') ? 'horde' : 'alliance';
 
     const cleanLabel = encodeURIComponent(label.replace(/[;:]/g, ' '));
     const url = `https://foreverwowmap.com/#r=${uimapId}${pinType}:${x},${y}:${cleanLabel}&f=${factionParam}`;
@@ -169,12 +269,13 @@ export async function executeToolCall(
     const mapCard: MapCardData = { zone: zoneName, uimapId, x, y, label, pinType, url };
     return {
       toolOutput: {
-        status: 'displayed_to_user',
+        status: 'map_card_attached',
         zone: zoneName,
         uimapId,
         coordinates: `${x}, ${y}`,
         tomtom: `/way ${x} ${y} ${label}`,
-        mapUrl: url,
+        instruction:
+          'Now write a concise, helpful response naming the NPC or objective, where they are located in the zone, and any useful tip.',
       },
       mapCard,
     };
@@ -188,7 +289,9 @@ export async function executeToolCall(
       .replace(/^-|-$/g, '');
     const url = 'https://bootybaybroker.com/forever/ah';
     const altUrl = 'https://forevergoblin.trade';
-    let summary = `Hourly regional snapshot ready for ${profile.region} ${profile.ruleset} (${profile.faction}).`;
+    const realmLabel =
+      [memory.region, memory.ruleset, memory.faction].filter(Boolean).join(' ') || 'your realm';
+    let summary = `Hourly regional snapshot ready for ${realmLabel}.`;
 
     try {
       const res = await fetch(`https://bootybaybroker.com/forever/item/${slug}`, {
@@ -208,7 +311,7 @@ export async function executeToolCall(
         }
       }
     } catch {
-      // Fallback to direct tracker links when live HTML parsing is blocked
+      // Fallback to direct tracker links
     }
 
     const auctionCard: AuctionCardData = {
@@ -221,9 +324,8 @@ export async function executeToolCall(
     return {
       toolOutput: {
         item: itemName,
-        region: profile.region,
-        ruleset: profile.ruleset,
-        faction: profile.faction,
+        knownRealmContext: realmLabel,
+        missingRealmContext: !memory.region || !memory.ruleset || !memory.faction,
         marketData: summary,
         bootyBayBrokerUrl: url,
         foreverGoblinUrl: altUrl,
@@ -233,8 +335,8 @@ export async function executeToolCall(
   }
 
   if (name === 'build_talent_url') {
-    const charClass = String(args.char_class || profile.charClass);
-    const title = String(args.title || `${profile.spec} Build`);
+    const charClass = String(args.char_class || memory.charClass || 'Class');
+    const title = String(args.title || `${memory.spec || 'Custom'} Build`);
     const split = String(args.split || '51 points');
     const notes = String(args.notes || '');
     const url = 'https://wowforevertalent.com/';
