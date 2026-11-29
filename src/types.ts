@@ -1,16 +1,18 @@
-export type ModelId =
-  | 'gemini-3.5-flash-lite'
-  | 'gemini-4-hydrogen'
-  | 'gemini-4-argon'
-  | 'gemini-4-carbon';
+export type AuthProvider = 'openrouter' | 'gemini';
+
+export type StoredAuth = {
+  provider: AuthProvider;
+  token: string;
+};
 
 export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
 
 export type ModelOption = {
-  id: ModelId;
+  id: string;
   label: string;
   badge: string;
   description: string;
+  provider: AuthProvider;
   supportsMax?: boolean;
 };
 
@@ -29,7 +31,7 @@ export type CharacterMemory = {
 };
 
 export type AppPreferences = {
-  modelId: ModelId;
+  modelId: string;
   effort: EffortLevel;
   memory: CharacterMemory;
 };

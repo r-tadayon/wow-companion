@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { MODEL_OPTIONS } from './auth';
 import { INLINE_MAP_CLEANUP_JS, styles } from './styles';
-import { CharacterMemory, ChatMessage, MapCardData, ModelId } from './types';
+import { AuthProvider, CharacterMemory, ChatMessage, MapCardData, StoredAuth } from './types';
 
 export function MessageCards({
   message,
@@ -111,26 +111,29 @@ export function ExpandedMapModal({ map, onClose }: { map: MapCardData | null; on
 
 export function ModelPickerModal({
   visible,
+  provider,
   selectedModel,
   onSelect,
   onClose,
 }: {
   visible: boolean;
-  selectedModel: ModelId;
-  onSelect: (id: ModelId) => void;
+  provider: AuthProvider;
+  selectedModel: string;
+  onSelect: (id: string) => void;
   onClose: () => void;
 }) {
+  const models = MODEL_OPTIONS.filter((m) => m.provider === provider);
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.modalHeader}>
-          <Text style={styles.title}>Select Gemini Model</Text>
+          <Text style={styles.title}>Select Model</Text>
           <TouchableOpacity style={styles.modalBtn} onPress={onClose}>
             <Text style={styles.editBtn}>Done</Text>
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
-          {MODEL_OPTIONS.map((opt) => {
+          {models.map((opt) => {
             const active = opt.id === selectedModel;
             return (
               <TouchableOpacity
@@ -157,14 +160,14 @@ export function ModelPickerModal({
 
 export function SettingsModal({
   visible,
-  apiKey,
+  auth,
   memory,
   onSaveMemory,
   onDisconnect,
   onClose,
 }: {
   visible: boolean;
-  apiKey: string;
+  auth: StoredAuth;
   memory: CharacterMemory;
   onSaveMemory: (nextMemory: CharacterMemory) => void;
   onDisconnect: () => void;
@@ -182,7 +185,8 @@ export function SettingsModal({
     }
   }, [visible, memory]);
 
-  const maskedKey = apiKey.length > 8 ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : '••••••••';
+  const providerTitle =
+    auth.provider === 'openrouter' ? 'OpenRouter (OAuth PKCE)' : 'Google Gemini (API Key)';
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -194,11 +198,11 @@ export function SettingsModal({
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
-          <Text style={styles.label}>Provider Connection (Encrypted in Device Keystore)</Text>
+          <Text style={styles.label}>Connected Provider (Encrypted in Android Keystore)</Text>
           <View style={styles.connectedBox}>
             <View>
-              <Text style={styles.cardTitle}>Google Gemini (AI Studio)</Text>
-              <Text style={styles.modalSub}>Key: {maskedKey}</Text>
+              <Text style={styles.cardTitle}>{providerTitle}</Text>
+              <Text style={styles.modalSub}>Authenticated session remembered</Text>
             </View>
             <TouchableOpacity style={styles.disconnectBtn} onPress={onDisconnect}>
               <Text style={styles.disconnectBtnText}>Disconnect</Text>

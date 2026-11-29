@@ -10,15 +10,17 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import * as WebBrowser from 'expo-web-browser';
 import {
-  buildThinkingConfig,
-  clearStoredApiKey,
+  clearStoredAuth,
   DEFAULT_PREFS,
+  defaultModelForProvider,
   loadPreferences,
-  loadStoredApiKey,
+  loadStoredAuth,
   MODEL_OPTIONS,
   savePreferences,
-  saveStoredApiKey,
+  saveStoredAuth,
+  signInWithOpenRouterOAuth,
 } from './src/auth';
 import {
   ExpandedMapModal,
@@ -26,18 +28,18 @@ import {
   ModelPickerModal,
   SettingsModal,
 } from './src/components';
+import { runAgentTurn } from './src/llm';
 import { styles } from './src/styles';
-import { buildSystemPrompt, executeToolCall, GEMINI_TOOLS } from './src/tools';
 import {
   AppPreferences,
-  AuctionCardData,
   CharacterMemory,
   ChatMessage,
   EffortLevel,
   MapCardData,
-  ModelId,
-  TalentCardData,
+  StoredAuth,
 } from './src/types';
+
+WebBrowser.maybeCompleteAuthSession();
 
 function formatHeaderSummary(m: CharacterMemory): string {
   const parts: string[] = [];
@@ -54,7 +56,10 @@ function formatHeaderSummary(m: CharacterMemory): string {
 
 function CompanionScreen() {
   const [authLoaded, setAuthLoaded] = useState(false);
-  const [apiKey, setApiKey] = useState('');
+  const [auth, setAuth] = useState<StoredAuth | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [showKeyFallback, setShowKeyFallback] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
 
@@ -68,12 +73,20 @@ function CompanionScreen() {
 
   useEffect(() => {
     (async () => {
-      const [storedKey, storedPrefs] = await Promise.all([
-        loadStoredApiKey(),
+      const [storedAuth, storedPrefs] = await Promise.all([
+        loadStoredAuth(),
         loadPreferences(),
       ]);
-      setApiKey(storedKey);
-      setPrefs(storedPrefs);
+      if (storedAuth) {
+        const providerModels = MODEL_OPTIONS.filter((m) => m.provider === storedAuth.provider);
+        const validModel = providerModels.some((m) => m.id === storedPrefs.modelId)
+          ? storedPrefs.modelId
+          : defaultModelForProvider(storedAuth.provider);
+        setAuth(storedAuth);
+        setPrefs({ ...storedPrefs, modelId: validModel });
+      } else {
+        setPrefs(storedPrefs);
+      }
       setAuthLoaded(true);
     })();
   }, []);
@@ -83,25 +96,42 @@ function CompanionScreen() {
     await savePreferences(next);
   };
 
-  const handleConnect = async () => {
+  const handleOAuthConnect = async () => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      const nextAuth = await signInWithOpenRouterOAuth();
+      const nextPrefs = { ...prefs, modelId: defaultModelForProvider('openrouter') };
+      setAuth(nextAuth);
+      await updatePrefs(nextPrefs);
+    } catch (err: any) {
+      setAuthError(err?.message || 'OAuth sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleDirectGeminiConnect = async () => {
     const cleaned = keyDraft.trim();
     if (!cleaned) return;
-    await saveStoredApiKey(cleaned);
-    setApiKey(cleaned);
+    const nextAuth: StoredAuth = { provider: 'gemini', token: cleaned };
+    await saveStoredAuth(nextAuth);
+    const nextPrefs = { ...prefs, modelId: defaultModelForProvider('gemini') };
+    setAuth(nextAuth);
     setKeyDraft('');
+    await updatePrefs(nextPrefs);
   };
 
   const handleDisconnect = async () => {
-    await clearStoredApiKey();
-    setApiKey('');
-    setKeyDraft('');
+    await clearStoredAuth();
+    setAuth(null);
     setMessages([]);
     setSettingsOpen(false);
   };
 
   const sendMessage = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? input).trim();
-    if (!prompt || loading) return;
+    if (!prompt || loading || !auth) return;
 
     const userMsg: ChatMessage = { id: String(Date.now()), role: 'user', text: prompt };
     const updatedHistory = [...messages, userMsg];
@@ -110,88 +140,16 @@ function CompanionScreen() {
     setLoading(true);
 
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${prefs.modelId}:generateContent`;
-      const contents: any[] = updatedHistory.map((m) => ({
-        role: m.role === 'user' ? 'user' : 'model',
-        parts: [{ text: m.text }],
-      }));
-
-      let activePrefs = prefs;
-      let attachedMap: MapCardData | undefined;
-      let attachedTalent: TalentCardData | undefined;
-      let attachedAuction: AuctionCardData | undefined;
-      let finalReply = '';
-
-      for (let step = 0; step < 4; step++) {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: buildSystemPrompt(activePrefs.memory) }] },
-            contents,
-            tools: GEMINI_TOOLS,
-            generationConfig: {
-              thinkingConfig: buildThinkingConfig(activePrefs.modelId, activePrefs.effort),
-            },
-          }),
-        });
-
-        const data = await res.json();
-        if (data?.error) {
-          finalReply = `API Error: ${data.error.message}`;
-          break;
-        }
-
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const fnCalls = parts.filter((p: any) => p.functionCall);
-
-        if (fnCalls.length === 0) {
-          finalReply = parts
-            .filter((p: any) => p.text && !p.thought)
-            .map((p: any) => p.text)
-            .join('')
-            .trim();
-          break;
-        }
-
-        contents.push({ role: 'model', parts });
-        const fnResponseParts: any[] = [];
-
-        for (const fnPart of fnCalls) {
-          const { name, args } = fnPart.functionCall;
-          const result = await executeToolCall(name, args || {}, activePrefs.memory);
-          if (result.updatedMemory) {
-            activePrefs = { ...activePrefs, memory: result.updatedMemory };
-            await updatePrefs(activePrefs);
-          }
-          if (result.mapCard) attachedMap = result.mapCard;
-          if (result.talentCard) attachedTalent = result.talentCard;
-          if (result.auctionCard) attachedAuction = result.auctionCard;
-
-          fnResponseParts.push({
-            functionResponse: { name, response: result.toolOutput },
-          });
-        }
-
-        contents.push({ role: 'user', parts: fnResponseParts });
-      }
-
-      if (!finalReply && attachedMap) {
-        finalReply = `${attachedMap.label} is in ${attachedMap.zone} (${attachedMap.x}, ${attachedMap.y}). Tap the map below to expand.`;
-      }
-
+      const result = await runAgentTurn(auth, prefs, updatedHistory, updatePrefs);
       setMessages((prev) => [
         ...prev,
         {
           id: String(Date.now() + 1),
           role: 'assistant',
-          text: finalReply || 'Updated.',
-          mapCard: attachedMap,
-          talentCard: attachedTalent,
-          auctionCard: attachedAuction,
+          text: result.reply,
+          mapCard: result.mapCard,
+          talentCard: result.talentCard,
+          auctionCard: result.auctionCard,
         },
       ]);
     } catch (err: any) {
@@ -214,38 +172,61 @@ function CompanionScreen() {
     );
   }
 
-  if (!apiKey) {
+  if (!auth) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.onboardingBox}>
-          <View style={styles.providerBadge}>
-            <Text style={styles.providerBadgeText}>Provider: Google Gemini (AI Studio)</Text>
-          </View>
-          <Text style={styles.title}>Connect AI Provider</Text>
+          <Text style={styles.title}>WoW Forever Companion</Text>
           <Text style={styles.subtitle}>
-            Enter your Google AI Studio API key once. It is stored encrypted in your phone’s
-            Keystore and remembered across launches until you disconnect in Settings.
+            Sign in once with your AI provider via browser OAuth. Your session is stored encrypted
+            on your device until you disconnect in Settings.
           </Text>
-          <Text style={styles.label}>API Key</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Paste your AI Studio key"
-            placeholderTextColor="#6c757d"
-            secureTextEntry
-            autoCapitalize="none"
-            value={keyDraft}
-            onChangeText={setKeyDraft}
-          />
-          <TouchableOpacity style={styles.primaryBtn} onPress={handleConnect}>
-            <Text style={styles.primaryBtnText}>Connect & Launch</Text>
+
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            disabled={authBusy}
+            onPress={handleOAuthConnect}
+          >
+            <Text style={styles.primaryBtnText}>
+              {authBusy ? 'Completing Browser Sign-In...' : 'Sign in with OpenRouter'}
+            </Text>
           </TouchableOpacity>
+
+          {authError ? <Text style={styles.disconnectBtnText}>{authError}</Text> : null}
+
+          <TouchableOpacity
+            style={{ marginTop: 12, alignItems: 'center' }}
+            onPress={() => setShowKeyFallback((v) => !v)}
+          >
+            <Text style={styles.editBtn}>
+              {showKeyFallback ? 'Hide Direct Key Option' : 'Or connect with a Google AI Studio key'}
+            </Text>
+          </TouchableOpacity>
+
+          {showKeyFallback && (
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <TextInput
+                style={styles.input}
+                placeholder="Paste Google AI Studio key"
+                placeholderTextColor="#6c757d"
+                secureTextEntry
+                autoCapitalize="none"
+                value={keyDraft}
+                onChangeText={setKeyDraft}
+              />
+              <TouchableOpacity style={styles.modalBtn} onPress={handleDirectGeminiConnect}>
+                <Text style={[styles.editBtn, { textAlign: 'center' }]}>Connect Google Gemini</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </SafeAreaView>
     );
   }
 
+  const providerModels = MODEL_OPTIONS.filter((m) => m.provider === auth.provider);
   const activeModelMeta =
-    MODEL_OPTIONS.find((m) => m.id === prefs.modelId) || MODEL_OPTIONS[0];
+    providerModels.find((m) => m.id === prefs.modelId) || providerModels[0];
   const effortChoices: { id: EffortLevel; label: string }[] = activeModelMeta.supportsMax
     ? [
         { id: 'low', label: 'Low' },
@@ -353,9 +334,10 @@ function CompanionScreen() {
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
       <ModelPickerModal
         visible={modelPickerOpen}
+        provider={auth.provider}
         selectedModel={prefs.modelId}
         onClose={() => setModelPickerOpen(false)}
-        onSelect={(modelId: ModelId) => {
+        onSelect={(modelId) => {
           const nextOpt = MODEL_OPTIONS.find((o) => o.id === modelId);
           const nextEffort: EffortLevel =
             prefs.effort === 'max' && !nextOpt?.supportsMax ? 'high' : prefs.effort;
@@ -364,7 +346,7 @@ function CompanionScreen() {
       />
       <SettingsModal
         visible={settingsOpen}
-        apiKey={apiKey}
+        auth={auth}
         memory={prefs.memory}
         onClose={() => setSettingsOpen(false)}
         onDisconnect={handleDisconnect}
