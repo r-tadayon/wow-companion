@@ -1,190 +1,147 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { EMPTY_MEMORY } from './tools';
-import {
-  AppPreferences,
-  AuthProvider,
-  ModelOption,
-  StoredAuth,
-} from './types';
+import { AppPreferences, ModelOption } from './types';
 
-const SECURE_AUTH_ID = 'wow_companion_auth_v4';
-const FALLBACK_AUTH_ID = 'wow_companion_auth_fallback_v4';
-const PREFS_KEY = 'wow_companion_prefs_v4';
-const LEGACY_KEYS = ['wow_companion_gemini_api_key', 'wow_forever_state_v2'];
+const SECURE_KEY_ID = 'wow_companion_google_gemini_key_v5';
+const FALLBACK_KEY_ID = 'wow_companion_google_fallback_v5';
+const PREFS_KEY = 'wow_companion_google_prefs_v5';
 
-export const MODEL_OPTIONS: ModelOption[] = [
-  {
-    id: 'google/gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite',
-    badge: 'Fastest',
-    description: 'Ultra-fast, low-cost Gemini model for quick map, vendor, and AH queries',
-    provider: 'openrouter',
-  },
-  {
-    id: 'google/gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash',
-    badge: 'Balanced',
-    description: 'Strong everyday reasoning and multi-step tool chaining',
-    provider: 'openrouter',
-  },
-  {
-    id: 'google/gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    badge: 'Deep',
-    description: 'Complex talent builds, raid prep, and route optimization',
-    provider: 'openrouter',
-  },
-  {
-    id: 'anthropic/claude-sonnet-4',
-    label: 'Claude Sonnet 4',
-    badge: 'Alt',
-    description: 'Anthropic Sonnet via your connected OpenRouter account',
-    provider: 'openrouter',
-  },
+export const DEFAULT_GEMINI_MODELS: ModelOption[] = [
   {
     id: 'gemini-3.5-flash-lite',
-    label: '3.5 Flash-Lite',
+    label: 'Gemini 3.5 Flash-Lite',
     badge: 'Fastest',
-    description: 'Direct Google AI Studio fast model',
-    provider: 'gemini',
+    description: 'Low-latency Gemini model for quick map, vendor, and AH lookups',
   },
   {
     id: 'gemini-4-hydrogen',
-    label: '4 Hydrogen',
+    label: 'Gemini 4 Hydrogen',
     badge: 'Balanced',
-    description: 'Direct Google AI Studio balanced agent model',
-    provider: 'gemini',
+    description: 'Fast everyday agent reasoning and multi-step tool execution',
     supportsMax: true,
   },
   {
     id: 'gemini-4-argon',
-    label: '4 Argon',
+    label: 'Gemini 4 Argon',
     badge: 'Reasoning',
-    description: 'Direct Google AI Studio deeper reasoning model',
-    provider: 'gemini',
+    description: 'Deeper build theorycrafting and dungeon/PvP strategy',
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon',
+    badge: 'Flagship',
+    description: 'Frontier reasoning for complex optimization',
   },
 ];
 
-export function defaultModelForProvider(provider: AuthProvider): string {
-  return provider === 'openrouter' ? 'google/gemini-2.5-flash-lite' : 'gemini-3.5-flash-lite';
-}
-
 export const DEFAULT_PREFS: AppPreferences = {
-  modelId: 'google/gemini-2.5-flash-lite',
+  modelId: 'gemini-3.5-flash-lite',
   effort: 'low',
+  availableModels: DEFAULT_GEMINI_MODELS,
   memory: EMPTY_MEMORY,
 };
 
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i];
-    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    const triple = (a << 16) | (b << 8) | c;
-    out += B64_CHARS[(triple >> 18) & 63];
-    out += B64_CHARS[(triple >> 12) & 63];
-    if (i + 1 < bytes.length) out += B64_CHARS[(triple >> 6) & 63];
-    if (i + 2 < bytes.length) out += B64_CHARS[triple & 63];
-  }
-  return out.replace(/\+/g, '-').replace(/\//g, '_');
+export async function openGoogleAIStudio(): Promise<void> {
+  await WebBrowser.openBrowserAsync('https://aistudio.google.com/apikey');
 }
 
-export async function startOpenRouterOAuth(): Promise<string> {
-  const verifierBytes = await Crypto.getRandomBytesAsync(32);
-  const codeVerifier = bytesToBase64Url(verifierBytes);
-  const digestBuffer = await Crypto.digest(
-    Crypto.CryptoDigestAlgorithm.SHA256,
-    new TextEncoder().encode(codeVerifier)
-  );
-  const codeChallenge = bytesToBase64Url(new Uint8Array(digestBuffer));
-
-  const authUrl =
-    'https://openrouter.ai/auth?code_challenge=' +
-    encodeURIComponent(codeChallenge) +
-    '&code_challenge_method=S256&key_label=' +
-    encodeURIComponent('WoW Forever Companion');
-
-  await WebBrowser.openBrowserAsync(authUrl);
-  return codeVerifier;
-}
-
-export async function finishOpenRouterOAuth(
-  code: string,
-  codeVerifier: string
-): Promise<StoredAuth> {
-  const cleanCode = code.trim();
-  if (!cleanCode) {
-    throw new Error('Paste the authorization code shown on OpenRouter first.');
+export async function verifyAndFetchGoogleModels(apiKey: string): Promise<ModelOption[]> {
+  const cleaned = apiKey.trim();
+  if (!cleaned) {
+    throw new Error('Paste your Google AI Studio key first.');
   }
 
-  const exchangeRes = await fetch('https://openrouter.ai/api/v1/auth/keys', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      code: cleanCode,
-      code_verifier: codeVerifier,
-      code_challenge_method: 'S256',
-    }),
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+    headers: { 'x-goog-api-key': cleaned },
   });
 
-  const data = await exchangeRes.json();
-  if (!exchangeRes.ok || !data?.key) {
-    throw new Error(data?.error?.message || 'Could not exchange authorization code.');
+  const data = await res.json();
+  if (!res.ok || data?.error) {
+    throw new Error(data?.error?.message || `Google API rejected key (HTTP ${res.status}).`);
   }
 
-  const auth: StoredAuth = { provider: 'openrouter', token: String(data.key).trim() };
-  await saveStoredAuth(auth);
-  return auth;
+  const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+  const chatModels = rawModels.filter((m) => {
+    const name = String(m?.name || '').toLowerCase();
+    const methods: string[] = Array.isArray(m?.supportedGenerationMethods)
+      ? m.supportedGenerationMethods
+      : [];
+    return (
+      name.includes('gemini') &&
+      methods.includes('generateContent') &&
+      !name.includes('embedding') &&
+      !name.includes('tts') &&
+      !name.includes('image') &&
+      !name.includes('robotics')
+    );
+  });
+
+  if (chatModels.length === 0) {
+    return DEFAULT_GEMINI_MODELS;
+  }
+
+  const mapped: ModelOption[] = chatModels.map((m) => {
+    const id = String(m.name).replace(/^models\//, '');
+    const preset = DEFAULT_GEMINI_MODELS.find((p) => p.id === id);
+    if (preset) return preset;
+
+    const isLite = id.includes('lite');
+    const isPro = id.includes('pro') || id.includes('carbon') || id.includes('argon');
+    return {
+      id,
+      label: String(m.displayName || id).replace(/^models\//, ''),
+      badge: isLite ? 'Fast' : isPro ? 'Pro' : 'Gemini',
+      description: String(m.description || 'Enabled on your Google AI Studio account').slice(0, 95),
+      supportsMax: id.includes('hydrogen') || id.includes('pro'),
+    };
+  });
+
+  const priority = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon'];
+  mapped.sort((a, b) => {
+    const ia = priority.indexOf(a.id);
+    const ib = priority.indexOf(b.id);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    }
+    return b.id.localeCompare(a.id);
+  });
+
+  return mapped;
 }
 
-export async function loadStoredAuth(): Promise<StoredAuth | null> {
+export async function loadStoredApiKey(): Promise<string> {
   try {
-    const raw = await SecureStore.getItemAsync(SECURE_AUTH_ID);
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredAuth;
-      if (parsed?.token) return parsed;
-    }
+    const secureVal = await SecureStore.getItemAsync(SECURE_KEY_ID);
+    if (secureVal && secureVal.trim()) return secureVal.trim();
   } catch {}
   try {
-    const fallback = await AsyncStorage.getItem(FALLBACK_AUTH_ID);
-    if (fallback) {
-      const parsed = JSON.parse(fallback) as StoredAuth;
-      if (parsed?.token) return parsed;
-    }
-    const legacyKey = await SecureStore.getItemAsync(LEGACY_KEYS[0]);
-    if (legacyKey && legacyKey.trim()) {
-      const migrated: StoredAuth = { provider: 'gemini', token: legacyKey.trim() };
-      await saveStoredAuth(migrated);
-      return migrated;
-    }
-  } catch {}
-  return null;
-}
-
-export async function saveStoredAuth(auth: StoredAuth): Promise<void> {
-  const payload = JSON.stringify({ provider: auth.provider, token: auth.token.trim() });
-  try {
-    await SecureStore.setItemAsync(SECURE_AUTH_ID, payload);
-    await AsyncStorage.removeItem(FALLBACK_AUTH_ID);
+    const fallbackVal = await AsyncStorage.getItem(FALLBACK_KEY_ID);
+    return fallbackVal?.trim() || '';
   } catch {
-    await AsyncStorage.setItem(FALLBACK_AUTH_ID, payload);
+    return '';
   }
 }
 
-export async function clearStoredAuth(): Promise<void> {
+export async function saveStoredApiKey(apiKey: string): Promise<void> {
+  const cleaned = apiKey.trim();
   try {
-    await SecureStore.deleteItemAsync(SECURE_AUTH_ID);
-    await SecureStore.deleteItemAsync(LEGACY_KEYS[0]);
+    await SecureStore.setItemAsync(SECURE_KEY_ID, cleaned);
+    await AsyncStorage.removeItem(FALLBACK_KEY_ID);
+  } catch {
+    await AsyncStorage.setItem(FALLBACK_KEY_ID, cleaned);
+  }
+}
+
+export async function clearStoredApiKey(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(SECURE_KEY_ID);
+    await SecureStore.deleteItemAsync('wow_companion_auth_v4');
   } catch {}
   try {
-    await AsyncStorage.removeItem(FALLBACK_AUTH_ID);
-    await AsyncStorage.removeItem(LEGACY_KEYS[1]);
+    await AsyncStorage.removeItem(FALLBACK_KEY_ID);
+    await AsyncStorage.removeItem('wow_companion_auth_fallback_v4');
   } catch {}
 }
 
@@ -193,9 +150,14 @@ export async function loadPreferences(): Promise<AppPreferences> {
     const raw = await AsyncStorage.getItem(PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+      const models =
+        Array.isArray(parsed.availableModels) && parsed.availableModels.length > 0
+          ? parsed.availableModels
+          : DEFAULT_GEMINI_MODELS;
       return {
-        modelId: parsed.modelId || DEFAULT_PREFS.modelId,
+        modelId: parsed.modelId || models[0].id,
         effort: parsed.effort || DEFAULT_PREFS.effort,
+        availableModels: models,
         memory: { ...EMPTY_MEMORY, ...(parsed.memory || {}) },
       };
     }

@@ -1,10 +1,3 @@
-export type AuthProvider = 'openrouter' | 'gemini';
-
-export type StoredAuth = {
-  provider: AuthProvider;
-  token: string;
-};
-
 export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
 
 export type ModelOption = {
@@ -12,7 +5,6 @@ export type ModelOption = {
   label: string;
   badge: string;
   description: string;
-  provider: AuthProvider;
   supportsMax?: boolean;
 };
 
@@ -33,6 +25,7 @@ export type CharacterMemory = {
 export type AppPreferences = {
   modelId: string;
   effort: EffortLevel;
+  availableModels: ModelOption[];
   memory: CharacterMemory;
 };
 

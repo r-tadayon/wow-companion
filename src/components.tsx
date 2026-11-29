@@ -12,9 +12,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { MODEL_OPTIONS } from './auth';
 import { INLINE_MAP_CLEANUP_JS, styles } from './styles';
-import { AuthProvider, CharacterMemory, ChatMessage, MapCardData, StoredAuth } from './types';
+import { CharacterMemory, ChatMessage, MapCardData, ModelOption } from './types';
 
 export function MessageCards({
   message,
@@ -111,23 +110,22 @@ export function ExpandedMapModal({ map, onClose }: { map: MapCardData | null; on
 
 export function ModelPickerModal({
   visible,
-  provider,
+  models,
   selectedModel,
   onSelect,
   onClose,
 }: {
   visible: boolean;
-  provider: AuthProvider;
+  models: ModelOption[];
   selectedModel: string;
   onSelect: (id: string) => void;
   onClose: () => void;
 }) {
-  const models = MODEL_OPTIONS.filter((m) => m.provider === provider);
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.modalHeader}>
-          <Text style={styles.title}>Select Model</Text>
+          <Text style={styles.title}>Your Google Gemini Models</Text>
           <TouchableOpacity style={styles.modalBtn} onPress={onClose}>
             <Text style={styles.editBtn}>Done</Text>
           </TouchableOpacity>
@@ -160,14 +158,14 @@ export function ModelPickerModal({
 
 export function SettingsModal({
   visible,
-  auth,
+  apiKey,
   memory,
   onSaveMemory,
   onDisconnect,
   onClose,
 }: {
   visible: boolean;
-  auth: StoredAuth;
+  apiKey: string;
   memory: CharacterMemory;
   onSaveMemory: (nextMemory: CharacterMemory) => void;
   onDisconnect: () => void;
@@ -185,8 +183,7 @@ export function SettingsModal({
     }
   }, [visible, memory]);
 
-  const providerTitle =
-    auth.provider === 'openrouter' ? 'OpenRouter (OAuth PKCE)' : 'Google Gemini (API Key)';
+  const maskedKey = apiKey.length > 8 ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : '••••••••';
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -198,11 +195,11 @@ export function SettingsModal({
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
-          <Text style={styles.label}>Connected Provider (Encrypted in Android Keystore)</Text>
+          <Text style={styles.label}>Google Account Connection (Encrypted in Android Keystore)</Text>
           <View style={styles.connectedBox}>
             <View>
-              <Text style={styles.cardTitle}>{providerTitle}</Text>
-              <Text style={styles.modalSub}>Authenticated session remembered</Text>
+              <Text style={styles.cardTitle}>Google AI Studio (Gemini)</Text>
+              <Text style={styles.modalSub}>Key: {maskedKey}</Text>
             </View>
             <TouchableOpacity style={styles.disconnectBtn} onPress={onDisconnect}>
               <Text style={styles.disconnectBtnText}>Disconnect</Text>

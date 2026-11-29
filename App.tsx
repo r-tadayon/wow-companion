@@ -11,16 +11,15 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
-  clearStoredAuth,
+  clearStoredApiKey,
+  DEFAULT_GEMINI_MODELS,
   DEFAULT_PREFS,
-  defaultModelForProvider,
-  finishOpenRouterOAuth,
   loadPreferences,
-  loadStoredAuth,
-  MODEL_OPTIONS,
+  loadStoredApiKey,
+  openGoogleAIStudio,
   savePreferences,
-  saveStoredAuth,
-  startOpenRouterOAuth,
+  saveStoredApiKey,
+  verifyAndFetchGoogleModels,
 } from './src/auth';
 import {
   ExpandedMapModal,
@@ -36,7 +35,6 @@ import {
   ChatMessage,
   EffortLevel,
   MapCardData,
-  StoredAuth,
 } from './src/types';
 
 function formatHeaderSummary(m: CharacterMemory): string {
@@ -54,13 +52,10 @@ function formatHeaderSummary(m: CharacterMemory): string {
 
 function CompanionScreen() {
   const [authLoaded, setAuthLoaded] = useState(false);
-  const [auth, setAuth] = useState<StoredAuth | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState('');
-  const [pendingVerifier, setPendingVerifier] = useState('');
-  const [authCodeDraft, setAuthCodeDraft] = useState('');
-  const [showKeyFallback, setShowKeyFallback] = useState(false);
+  const [apiKey, setApiKey] = useState('');
   const [keyDraft, setKeyDraft] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -73,20 +68,12 @@ function CompanionScreen() {
 
   useEffect(() => {
     (async () => {
-      const [storedAuth, storedPrefs] = await Promise.all([
-        loadStoredAuth(),
+      const [storedKey, storedPrefs] = await Promise.all([
+        loadStoredApiKey(),
         loadPreferences(),
       ]);
-      if (storedAuth) {
-        const providerModels = MODEL_OPTIONS.filter((m) => m.provider === storedAuth.provider);
-        const validModel = providerModels.some((m) => m.id === storedPrefs.modelId)
-          ? storedPrefs.modelId
-          : defaultModelForProvider(storedAuth.provider);
-        setAuth(storedAuth);
-        setPrefs({ ...storedPrefs, modelId: validModel });
-      } else {
-        setPrefs(storedPrefs);
-      }
+      setApiKey(storedKey);
+      setPrefs(storedPrefs);
       setAuthLoaded(true);
     })();
   }, []);
@@ -96,56 +83,38 @@ function CompanionScreen() {
     await savePreferences(next);
   };
 
-  const handleOpenRouterStart = async () => {
-    setAuthError('');
-    try {
-      const verifier = await startOpenRouterOAuth();
-      setPendingVerifier(verifier);
-    } catch (err: any) {
-      setAuthError(err?.message || 'Could not open sign-in page.');
-    }
-  };
-
-  const handleOpenRouterFinish = async () => {
-    setAuthBusy(true);
-    setAuthError('');
-    try {
-      const nextAuth = await finishOpenRouterOAuth(authCodeDraft, pendingVerifier);
-      const nextPrefs = { ...prefs, modelId: defaultModelForProvider('openrouter') };
-      setAuth(nextAuth);
-      setPendingVerifier('');
-      setAuthCodeDraft('');
-      await updatePrefs(nextPrefs);
-    } catch (err: any) {
-      setAuthError(err?.message || 'Authorization code exchange failed.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleDirectGeminiConnect = async () => {
+  const handleConnectGoogle = async () => {
     const cleaned = keyDraft.trim();
-    if (!cleaned) return;
-    const nextAuth: StoredAuth = { provider: 'gemini', token: cleaned };
-    await saveStoredAuth(nextAuth);
-    const nextPrefs = { ...prefs, modelId: defaultModelForProvider('gemini') };
-    setAuth(nextAuth);
-    setKeyDraft('');
-    await updatePrefs(nextPrefs);
+    if (!cleaned || verifying) return;
+    setVerifying(true);
+    setAuthError('');
+    try {
+      const models = await verifyAndFetchGoogleModels(cleaned);
+      await saveStoredApiKey(cleaned);
+      const validModel = models.some((m) => m.id === prefs.modelId)
+        ? prefs.modelId
+        : models[0].id;
+      setApiKey(cleaned);
+      setKeyDraft('');
+      await updatePrefs({ ...prefs, modelId: validModel, availableModels: models });
+    } catch (err: any) {
+      setAuthError(err?.message || 'Could not verify your Google AI Studio key.');
+    } finally {
+      setVerifying(false);
+    }
   };
 
   const handleDisconnect = async () => {
-    await clearStoredAuth();
-    setAuth(null);
-    setPendingVerifier('');
-    setAuthCodeDraft('');
+    await clearStoredApiKey();
+    setApiKey('');
+    setKeyDraft('');
     setMessages([]);
     setSettingsOpen(false);
   };
 
   const sendMessage = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? input).trim();
-    if (!prompt || loading || !auth) return;
+    if (!prompt || loading || !apiKey) return;
 
     const userMsg: ChatMessage = { id: String(Date.now()), role: 'user', text: prompt };
     const updatedHistory = [...messages, userMsg];
@@ -154,7 +123,7 @@ function CompanionScreen() {
     setLoading(true);
 
     try {
-      const result = await runAgentTurn(auth, prefs, updatedHistory, updatePrefs);
+      const result = await runAgentTurn(apiKey, prefs, updatedHistory, updatePrefs);
       setMessages((prev) => [
         ...prev,
         {
@@ -186,80 +155,55 @@ function CompanionScreen() {
     );
   }
 
-  if (!auth) {
+  if (!apiKey) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.onboardingBox}>
-          <Text style={styles.title}>WoW Forever Companion</Text>
+          <View style={styles.providerBadge}>
+            <Text style={styles.providerBadgeText}>Provider: Google Gemini (AI Studio)</Text>
+          </View>
+          <Text style={styles.title}>Connect Your Google Account</Text>
           <Text style={styles.subtitle}>
-            Sign in with OpenRouter (including via Google), copy the one-time authorization code,
-            and close the browser tab (`X`) to finish connecting.
+            1. Tap below to sign into Google AI Studio and copy your key.{'\n'}
+            2. Paste it once—we verify your Google tier models and store it encrypted on your phone.
           </Text>
 
-          <TouchableOpacity style={styles.primaryBtn} onPress={handleOpenRouterStart}>
-            <Text style={styles.primaryBtnText}>
-              {pendingVerifier ? 'Re-open OpenRouter Sign-In' : 'Sign in with OpenRouter'}
+          <TouchableOpacity style={styles.modalBtn} onPress={openGoogleAIStudio}>
+            <Text style={[styles.editBtn, { textAlign: 'center', paddingVertical: 4 }]}>
+              Step 1: Open Google AI Studio ↗
             </Text>
           </TouchableOpacity>
 
-          {pendingVerifier ? (
-            <View style={{ gap: 8, marginTop: 6 }}>
-              <Text style={styles.label}>Paste One-Time Authorization Code</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Paste code from OpenRouter"
-                placeholderTextColor="#6c757d"
-                autoCapitalize="none"
-                value={authCodeDraft}
-                onChangeText={setAuthCodeDraft}
-              />
-              <TouchableOpacity
-                style={styles.primaryBtn}
-                disabled={authBusy}
-                onPress={handleOpenRouterFinish}
-              >
-                <Text style={styles.primaryBtnText}>
-                  {authBusy ? 'Completing Sign-In...' : 'Complete Sign-In'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
+          <Text style={styles.label}>Step 2: Paste Google AI Studio Key</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="AIza..."
+            placeholderTextColor="#6c757d"
+            secureTextEntry
+            autoCapitalize="none"
+            value={keyDraft}
+            onChangeText={setKeyDraft}
+          />
 
           {authError ? <Text style={styles.disconnectBtnText}>{authError}</Text> : null}
 
           <TouchableOpacity
-            style={{ marginTop: 12, alignItems: 'center' }}
-            onPress={() => setShowKeyFallback((v) => !v)}
+            style={styles.primaryBtn}
+            disabled={verifying}
+            onPress={handleConnectGoogle}
           >
-            <Text style={styles.editBtn}>
-              {showKeyFallback ? 'Hide Direct Key Option' : 'Or connect with a Google AI Studio key'}
+            <Text style={styles.primaryBtnText}>
+              {verifying ? 'Verifying Google Tier...' : 'Verify & Launch Companion'}
             </Text>
           </TouchableOpacity>
-
-          {showKeyFallback && (
-            <View style={{ gap: 8, marginTop: 4 }}>
-              <TextInput
-                style={styles.input}
-                placeholder="Paste Google AI Studio key"
-                placeholderTextColor="#6c757d"
-                secureTextEntry
-                autoCapitalize="none"
-                value={keyDraft}
-                onChangeText={setKeyDraft}
-              />
-              <TouchableOpacity style={styles.modalBtn} onPress={handleDirectGeminiConnect}>
-                <Text style={[styles.editBtn, { textAlign: 'center' }]}>Connect Google Gemini</Text>
-              </TouchableOpacity>
-            </View>
-          )}
         </View>
       </SafeAreaView>
     );
   }
 
-  const providerModels = MODEL_OPTIONS.filter((m) => m.provider === auth.provider);
-  const activeModelMeta =
-    providerModels.find((m) => m.id === prefs.modelId) || providerModels[0];
+  const models =
+    prefs.availableModels.length > 0 ? prefs.availableModels : DEFAULT_GEMINI_MODELS;
+  const activeModelMeta = models.find((m) => m.id === prefs.modelId) || models[0];
   const effortChoices: { id: EffortLevel; label: string }[] = activeModelMeta.supportsMax
     ? [
         { id: 'low', label: 'Low' },
@@ -367,11 +311,11 @@ function CompanionScreen() {
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
       <ModelPickerModal
         visible={modelPickerOpen}
-        provider={auth.provider}
+        models={models}
         selectedModel={prefs.modelId}
         onClose={() => setModelPickerOpen(false)}
         onSelect={(modelId) => {
-          const nextOpt = MODEL_OPTIONS.find((o) => o.id === modelId);
+          const nextOpt = models.find((o) => o.id === modelId);
           const nextEffort: EffortLevel =
             prefs.effort === 'max' && !nextOpt?.supportsMax ? 'high' : prefs.effort;
           updatePrefs({ ...prefs, modelId, effort: nextEffort });
@@ -379,7 +323,7 @@ function CompanionScreen() {
       />
       <SettingsModal
         visible={settingsOpen}
-        auth={auth}
+        apiKey={apiKey}
         memory={prefs.memory}
         onClose={() => setSettingsOpen(false)}
         onDisconnect={handleDisconnect}
