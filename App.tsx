@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import * as SQLite from 'expo-sqlite';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import {
   buildSystemPrompt,
@@ -28,6 +28,8 @@ import {
   TalentCardData,
 } from './src/types';
 
+const STORAGE_KEY = 'wow_forever_profile_v1';
+
 const DEFAULT_PROFILE: Profile = {
   apiKey: '',
   faction: 'Alliance',
@@ -39,7 +41,6 @@ const DEFAULT_PROFILE: Profile = {
 };
 
 function CompanionScreen() {
-  const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE);
   const [setupComplete, setSetupComplete] = useState(false);
   const [input, setInput] = useState('');
@@ -50,47 +51,36 @@ function CompanionScreen() {
   useEffect(() => {
     (async () => {
       try {
-        const database = await SQLite.openDatabaseAsync('wow_forever_companion.db');
-        await database.execAsync(`
-          CREATE TABLE IF NOT EXISTS profile (
-            id INTEGER PRIMARY KEY NOT NULL,
-            apiKey TEXT,
-            faction TEXT,
-            charClass TEXT,
-            spec TEXT,
-            level TEXT,
-            region TEXT,
-            ruleset TEXT
-          );
-        `);
-        const saved = await database.getFirstAsync<Profile>('SELECT * FROM profile WHERE id = 1');
-        if (saved && saved.apiKey) {
-          setProfile({ ...DEFAULT_PROFILE, ...saved });
-          setSetupComplete(true);
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<Profile>;
+          if (saved.apiKey) {
+            setProfile({ ...DEFAULT_PROFILE, ...saved });
+            setSetupComplete(true);
+          }
         }
-        setDb(database);
       } catch {
-        // Ignore if database initialization is delayed
+        // Fall back to in-memory state if storage is unavailable
       }
     })();
   }, []);
 
   const saveProfile = async () => {
     if (!profile.apiKey.trim()) return;
-    if (db) {
-      await db.runAsync(
-        `INSERT OR REPLACE INTO profile (id, apiKey, faction, charClass, spec, level, region, ruleset)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          profile.apiKey.trim(),
-          profile.faction.trim(),
-          profile.charClass.trim(),
-          profile.spec.trim(),
-          profile.level.trim(),
-          profile.region.trim(),
-          profile.ruleset.trim(),
-        ]
-      );
+    const cleaned: Profile = {
+      apiKey: profile.apiKey.trim(),
+      faction: profile.faction.trim(),
+      charClass: profile.charClass.trim(),
+      spec: profile.spec.trim(),
+      level: profile.level.trim(),
+      region: profile.region.trim(),
+      ruleset: profile.ruleset.trim(),
+    };
+    setProfile(cleaned);
+    try {
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+    } catch {
+      // Continue in-memory if persistence is unavailable
     }
     setSetupComplete(true);
   };
