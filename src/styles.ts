@@ -1,7 +1,6 @@
 import { StyleSheet } from 'react-native';
 
-export const INLINE_MAP_CLEANUP_JS =
-  '(function(){try{var s=document.createElement("style");s.innerHTML="html,body,#root,#app{height:100vh!important;min-height:100vh!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}input,aside,nav,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(s);}catch(e){}})();true;';
+export const INLINE_MAP_CLEANUP_JS = "(function(){try{var st=document.createElement(\"style\");st.innerHTML=\"html,body,#root,#app,.leaflet-container{height:300px!important;min-height:300px!important;width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}button,.leaflet-control-container,input,aside,nav,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}\";document.head.appendChild(st);var fire=function(){window.dispatchEvent(new Event(\"resize\"));};fire();setTimeout(fire,300);setTimeout(fire,900);}catch(e){}})();true;";
 
 export const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#111317' },
@@ -93,7 +92,7 @@ export const styles = StyleSheet.create({
   cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
   cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
   inlineMapWrapper: { height: 300, width: '100%', position: 'relative', backgroundColor: '#13161b' },
-  webview: { flex: 1, width: '100%', backgroundColor: '#13161b' },
+  webview: { height: 300, width: "100%", backgroundColor: "#13161b" },
   mapTouchOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
