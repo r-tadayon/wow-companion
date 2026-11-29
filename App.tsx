@@ -213,6 +213,7 @@ function CompanionScreen() {
               <Text style={styles.emptyTitle}>Ask anything or share your character details:</Text>
               {[
                 'Where can I get spices in Darnassus?',
+                'Give me a Gnomeregan dungeon guide',
                 "I'm a Lv.30 Alliance Night Elf Resto Druid on US PvP with Herbalism & Alchemy",
                 'What should I focus on next for gold and leveling?',
               ].map((sample) => (

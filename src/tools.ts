@@ -55,7 +55,7 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'show_map_pin',
-        description: 'Show a primary inline WoW Forever map card for a specific location query.',
+        description: 'Show an inline WoW Forever map card for a specific location query.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -67,6 +67,21 @@ export const GEMINI_TOOLS = [
             pinType: { type: 'STRING' },
           },
           required: ['zone', 'uimapId', 'x', 'y', 'label'],
+        },
+      },
+      {
+        name: 'prepare_dungeon_guide',
+        description: 'Attach the dungeon entrance map card and retrieve required guide sections and missing character profile fields whenever a user asks for a dungeon guide.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            dungeonName: { type: 'STRING' },
+            entranceZone: { type: 'STRING' },
+            entranceUimapId: { type: 'NUMBER' },
+            entranceX: { type: 'NUMBER' },
+            entranceY: { type: 'NUMBER' },
+          },
+          required: ['dungeonName', 'entranceZone', 'entranceUimapId', 'entranceX', 'entranceY'],
         },
       },
       {
@@ -122,21 +137,25 @@ export async function executeToolCall(
     if (Array.isArray(args.goals)) next.goals = args.goals.map(String);
     return { updatedMemory: next, toolOutput: { saved: true, memory: next } };
   }
-  if (name === 'show_map_pin') {
-    const uimapId = Number(args.uimapId) || 1453;
-    const x = Number(args.x) || 50;
-    const y = Number(args.y) || 50;
-    const label = String(args.label || 'Pin');
+  if (name === 'show_map_pin' || name === 'prepare_dungeon_guide') {
+    const isGuide = name === 'prepare_dungeon_guide';
+    const zone = String((isGuide ? args.entranceZone : args.zone) || 'Azeroth');
+    const uimapId = Number(isGuide ? args.entranceUimapId : args.uimapId) || 1453;
+    const x = Number(isGuide ? args.entranceX : args.x) || 50;
+    const y = Number(isGuide ? args.entranceY : args.y) || 50;
+    const label = isGuide ? `${args.dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
     const mapCard: MapCardData = {
-      zone: String(args.zone || 'Azeroth'),
-      uimapId,
-      x,
-      y,
-      label,
-      pinType: String(args.pinType || 'pin'),
+      zone, uimapId, x, y, label,
+      pinType: isGuide ? 'dungeon' : String(args.pinType || 'pin'),
       url: buildForeverMapUrl(uimapId, x, y, label, currentMemory.faction),
     };
-    return { mapCard, toolOutput: { displayed: true, url: mapCard.url } };
+    const missingFields: string[] = [];
+    if (!currentMemory.faction) missingFields.push('faction');
+    if (!currentMemory.charClass) missingFields.push('class');
+    if (!currentMemory.spec) missingFields.push('spec');
+    if (!currentMemory.level) missingFields.push('level');
+    if (!currentMemory.professions.length) missingFields.push('professions');
+    return { mapCard, toolOutput: { displayed: true, url: mapCard.url, missingFields } };
   }
   if (name === 'show_talent_build') {
     const charClass = String(args.charClass || currentMemory.charClass || 'Druid');
@@ -161,26 +180,28 @@ export async function executeToolCall(
   }
   return { toolOutput: { ok: true } };
 }
+
 export function buildSystemPrompt(memory: CharacterMemory): string {
-  const profile = JSON.stringify(memory);
   return `You are an expert WoW Forever (Classic+ private server) companion.
-Current Character Memory: ${profile}
+Current Character Memory: ${JSON.stringify(memory)}
 
 CORE RULES:
-1. Tailor all advice (dungeons, quests, spells, gear, gold, professions) to the user's faction, class, spec, level, and professions in Character Memory. If the user shares new character details, call update_character_memory immediately.
-2. INLINE INTERACTIVE ENRICHMENT (MANDATORY FOR SPELLS, ITEMS, AND QUESTS):
-   - Whenever you mention a WoW spell or ability, format it inline as:
-     [[spell:<classicSpellId>|<classicIconSlug>|<Spell Name>]]
-     Examples: [[spell:8936|spell_nature_resistnature|Regrowth]], [[spell:774|spell_nature_rejuvenation|Rejuvenation]], [[spell:5185|spell_nature_healingtouch|Healing Touch]], [[spell:467|spell_nature_thorns|Thorns]], [[spell:29166|spell_nature_lightning|Innervate]], [[spell:1126|spell_nature_regeneration|Mark of the Wild]], [[spell:770|spell_nature_faeriefire|Faerie Fire]]
-   - Whenever you mention a WoW item, loot drop, or quest reward, format it inline as:
-     [[item:<classicItemId>|<classicIconSlug>|<Item Name>|<quality>]]
-     where quality is common, uncommon, rare, or epic.
-     Examples: [[item:9452|inv_staff_10|Hydrocane|rare]], [[item:9484|inv_pants_03|Electrocutioner Legslippers|rare]], [[item:9492|inv_axe_09|Taskmaster Axe|rare]]
-   - Whenever you list a quest starter, NPC, vendor, or dungeon entrance, include an inline clickable map marker link right next to it:
-     [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
-     Example: [[map:1455|69.4|49.4|Ironforge|The Grand Betrayal - High Tinker Mekkatorque]]
-   - Do NOT wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
-3. CLASSIC UIMAP IDS:
-   Stormwind=1453, Ironforge=1455, Darnassus=1457, Orgrimmar=1454, Thunder Bluff=1456, Undercity=1458, Dun Morogh=1426, Elwynn Forest=1429, Westfall=1436, Redridge=1433, Duskwood=1431, Loch Modan=1432, Wetlands=1437, Hillsbrad=1424, Arathi=1417, Stranglethorn=1434, Badlands=1418, Searing Gorge=1427, Burning Steppes=1428, Swamp of Sorrows=1435, Blasted Lands=1419, Tirisfal=1420, Silverpine=1421, WPL=1422, EPL=1423, Hinterlands=1425, Teldrassil=1438, Darkshore=1439, Ashenvale=1440, Stonetalon=1442, Desolace=1443, Feralas=1444, Dustwallow=1445, Tanaris=1446, Azshara=1447, Felwood=1448, Un'Goro=1449, Moonglade=1450, Silithus=1451, Winterspring=1452, Durotar=1411, Mulgore=1412, Barrens=1413, Thousand Needles=1441.
-4. Use show_map_pin when the user asks a direct single-location lookup ("Where is X?"), show_talent_build for talent specs, and check_auction_price for AH prices.`;
+1. Tailor all advice to the user's faction, race, class, spec, level, and professions in Character Memory. If the user shares new character details, call update_character_memory immediately.
+2. INLINE INTERACTIVE ENRICHMENT (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):
+   - Spells/Abilities: [[spell:<classicSpellId>|<classicIconSlug>|<Spell Name>]]
+   - Items/Consumables/Loot: [[item:<classicItemId>|<classicIconSlug>|<Item Name>|<quality>]] (quality: common, uncommon, rare, epic)
+   - Quest Starters, NPCs, Vendors & Entrances: [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
+   - Never wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
+3. DUNGEON GUIDE PROTOCOL (ALWAYS CALL prepare_dungeon_guide WHEN ASKED FOR A DUNGEON GUIDE):
+   Include all 7 sections tailored to Character Memory:
+   - **Overview & Entrance Route:** Recommended level range, boss summary, and travel directions from their faction hub with an entrance [[map:...]] pin.
+   - **Quests & Pickup Locations:** Faction-relevant quests, quest giver names, and a clickable [[map:...]] pin for every pickup spot.
+   - **Consumables & Prep Items:** Level-appropriate drinks/water (for mana users), food, bandages, anti-venom/potions, and required keys/mallets/quest items formatted with [[item:...]].
+   - **Useful Spells & Toolkit:** Key class/spec abilities formatted with [[spell:...]] for pulls, healing, dispels, interrupts, CC, or boss mechanics.
+   - **Notable Loot & Drop Rates:** Best upgrades for their class/spec formatted with [[item:...]], stating the exact boss/mob source and typical Classic drop percentage (note as Classic estimate where WoW Forever tuning may vary).
+   - **Profession Opportunities Inside:** Specific nodes/uses inside the dungeon for their saved professions (Herbalism herbs, Mining veins, Skinning beasts/bosses, Fishing pools, Lockpicking, Enchanting/Engineering).
+   - **Boss & Trash Prep Notes:** Wipe-prevention tips, patrols, and key mechanics.
+   - **Ask for Missing Context:** If faction, class, spec, level, or professions are empty in Character Memory, end with a short question asking for those missing details so you can refine the guide.
+4. CLASSIC UIMAP IDS:
+   Stormwind=1453, Ironforge=1455, Darnassus=1457, Orgrimmar=1454, Thunder Bluff=1456, Undercity=1458, Dun Morogh=1426, Elwynn Forest=1429, Westfall=1436, Redridge=1433, Duskwood=1431, Loch Modan=1432, Wetlands=1437, Hillsbrad=1424, Arathi=1417, Stranglethorn=1434, Badlands=1418, Searing Gorge=1427, Burning Steppes=1428, Swamp of Sorrows=1435, Blasted Lands=1419, Tirisfal=1420, Silverpine=1421, WPL=1422, EPL=1423, Hinterlands=1425, Teldrassil=1438, Darkshore=1439, Ashenvale=1440, Stonetalon=1442, Desolace=1443, Feralas=1444, Dustwallow=1445, Tanaris=1446, Azshara=1447, Felwood=1448, Un'Goro=1449, Moonglade=1450, Silithus=1451, Winterspring=1452, Durotar=1411, Mulgore=1412, Barrens=1413, Thousand Needles=1441.`;
 }
