@@ -106,7 +106,7 @@ export async function signInWithOpenRouterOAuth(): Promise<StoredAuth> {
   );
   const codeChallenge = bytesToBase64Url(new Uint8Array(digestBuffer));
 
-  const redirectUri = AuthSession.makeRedirectUri({ path: 'auth' });
+  const redirectUri = AuthSession.makeRedirectUri({ scheme: 'wow-companion', path: 'auth' });
   const authUrl =
     'https://openrouter.ai/auth?callback_url=' +
     encodeURIComponent(redirectUri) +
