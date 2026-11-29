@@ -1,3 +1,19 @@
+export type ModelId =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-argon'
+  | 'gemini-4-carbon';
+
+export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
+
+export type ModelOption = {
+  id: ModelId;
+  label: string;
+  badge: string;
+  description: string;
+  supportsMax?: boolean;
+};
+
 export type CharacterMemory = {
   faction: string;
   race: string;
@@ -12,8 +28,9 @@ export type CharacterMemory = {
   notes: string;
 };
 
-export type StoredAppState = {
-  apiKey: string;
+export type AppPreferences = {
+  modelId: ModelId;
+  effort: EffortLevel;
   memory: CharacterMemory;
 };
 
