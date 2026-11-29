@@ -15,8 +15,8 @@ export function MessageCards({
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
 }) {
-  const { width: winWidth } = useWindowDimensions();
-  const mapHeight = Math.round(Math.min(420, Math.max(195, (winWidth - 52) * 0.67)));
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const mapHeight = Math.round(Math.min(480, Math.max(255, Math.min((winWidth - 48) * 0.82, winHeight * 0.36))));
   return (
     <>
       {message.mapCard && (
