@@ -2,7 +2,7 @@ import { Platform, StyleSheet } from 'react-native';
 
 export function buildInlineMapCleanupJs(height: number): string {
   const h = Math.round(height);
-  return `(function(){try{var st=document.createElement("style");st.innerHTML="html,body,body>div,body>div>div,main,.leaflet-container,.maplibregl-map,.ol-viewport{height:${h}px!important;min-height:${h}px!important;max-height:${h}px!important;width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}header,nav,button,.leaflet-control-container,.maplibregl-ctrl,input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(st);var fix=function(){document.querySelectorAll("div,main,section").forEach(function(el){var cs=getComputedStyle(el);if(cs.position!=="absolute"&&cs.position!=="fixed"){var r=el.getBoundingClientRect();if(r.width>200&&r.height>90&&r.height<${h - 2}){el.style.setProperty("height","${h}px","important");el.style.setProperty("min-height","${h}px","important");}}});window.dispatchEvent(new Event("resize"));};fix();setTimeout(fix,250);setTimeout(fix,700);setTimeout(fix,1400);}catch(e){}})();true;`;
+  return `(function(){try{var st=document.createElement("style");st.innerHTML="html,body,body>div,body>div>div,main,.leaflet-container,.maplibregl-map,.ol-viewport{height:\${h}px!important;min-height:\${h}px!important;max-height:\${h}px!important;width:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#13161b!important;touch-action:none!important;}header,nav,button,.leaflet-control-container,.maplibregl-ctrl,input,aside,[class*=panel],[class*=Panel],[class*=drawer],[class*=Drawer],[class*=sidebar],[class*=Sidebar],[class*=search],[class*=Search],[class*=breadcrumb],[class*=Breadcrumb]{display:none!important;}";document.head.appendChild(st);var fix=function(){document.querySelectorAll("div,main,section").forEach(function(el){var cs=getComputedStyle(el);if(cs.position!=="absolute"&&cs.position!=="fixed"){var r=el.getBoundingClientRect();if(r.width>200&&r.height>90&&r.height<\${h - 2}){el.style.setProperty("height","\${h}px","important");el.style.setProperty("min-height","\${h}px","important");}}});window.dispatchEvent(new Event("resize"));};fix();setTimeout(fix,250);setTimeout(fix,700);setTimeout(fix,1400);}catch(e){}})();true;`;
 }
 
 export const styles = StyleSheet.create({
@@ -75,7 +75,7 @@ export const styles = StyleSheet.create({
   bubble: { padding: 12, borderRadius: 10, marginBottom: 12, width: '96%' },
   userBubble: { backgroundColor: '#1e3a5f', alignSelf: 'flex-end', width: 'auto', maxWidth: '88%' },
   botBubble: { backgroundColor: '#1c2026', alignSelf: 'flex-start' },
-  msgText: { color: '#f8fafc', fontSize: 14, lineHeight: 20 },
+  msgText: { color: '#f8fafc', fontSize: 14, lineHeight: 22 },
   card: {
     marginTop: 10,
     backgroundColor: '#13161b',
@@ -95,7 +95,7 @@ export const styles = StyleSheet.create({
   cardAction: { color: '#60a5fa', fontSize: 12, fontWeight: '600' },
   cardSub: { color: '#cbd5e1', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 },
   inlineMapWrapper: { width: '100%', position: 'relative', backgroundColor: '#13161b' },
-  webview: { flex: 1, width: "100%", backgroundColor: "#13161b" },
+  webview: { flex: 1, width: '100%', backgroundColor: '#13161b' },
   mapTouchOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-end',
@@ -208,7 +208,8 @@ export const styles = StyleSheet.create({
     borderRadius: 6,
   },
   disconnectBtnText: { color: '#fca5a5', fontSize: 12, fontWeight: '700' },
-  mdBlock: { gap: 4 },
+  mdBlock: { gap: 5 },
+  mdDivider: { height: 1, backgroundColor: '#2e3540', marginVertical: 6 },
   mdHeading: { color: '#f5b041', fontSize: 15, fontWeight: '700', marginTop: 4 },
   mdBold: { fontWeight: '700', color: '#ffffff' },
   mdItalic: { fontStyle: 'italic', color: '#e2e8f0' },
@@ -216,6 +217,41 @@ export const styles = StyleSheet.create({
   mdCodeBlock: { backgroundColor: '#111317', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#2c323b', marginVertical: 4 },
   mdCodeBlockText: { color: '#e2e8f0', fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace' }), fontSize: 12, lineHeight: 17 },
   mdListRow: { flexDirection: 'row', alignItems: 'flex-start', paddingLeft: 4, gap: 6 },
-  mdBullet: { color: '#f5b041', fontSize: 14, lineHeight: 20, fontWeight: '700' },
+  mdBullet: { color: '#f5b041', fontSize: 14, lineHeight: 22, fontWeight: '700' },
   mdLink: { color: '#60a5fa', textDecorationLine: 'underline' },
+  entityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#131822',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    marginHorizontal: 2,
+    transform: [{ translateY: 3 }],
+  },
+  entityIcon: { width: 15, height: 15, borderRadius: 3, marginRight: 4 },
+  entityText: { fontSize: 13, fontWeight: '700', color: '#93c5fd' },
+  mapLinkPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#241f14',
+    borderWidth: 1,
+    borderColor: '#b47b2b',
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    marginHorizontal: 2,
+    transform: [{ translateY: 3 }],
+  },
+  mapLinkText: { color: '#f5b041', fontSize: 12, fontWeight: '700' },
+  tooltipBackdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.72)', justifyContent: 'center', padding: 20 },
+  tooltipCard: { backgroundColor: '#10141c', borderRadius: 10, borderWidth: 1.5, borderColor: '#475569', padding: 16, gap: 10 },
+  tooltipHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  tooltipIconLarge: { width: 42, height: 42, borderRadius: 6, borderWidth: 1.5, borderColor: '#f5b041' },
+  tooltipTitle: { fontSize: 17, fontWeight: '700', color: '#ffffff' },
+  tooltipMeta: { fontSize: 12, color: '#94a3b8', marginTop: 2 },
+  tooltipBody: { fontSize: 13, lineHeight: 19, color: '#e2e8f0' },
+  tooltipActions: { flexDirection: 'row', gap: 8, marginTop: 4 },
 });

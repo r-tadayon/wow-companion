@@ -10,13 +10,13 @@ import {
   savePreferences, saveStoredApiKey, verifyAndFetchGoogleModels,
 } from './src/auth';
 import {
-  ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
+  EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
 import { runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
 import {
-  AppPreferences, CharacterMemory, ChatMessage, EffortLevel, MapCardData,
+  AppPreferences, CharacterMemory, ChatMessage, EffortLevel, EntityRef, MapCardData,
 } from './src/types';
 
 function formatHeaderSummary(m: CharacterMemory): string {
@@ -42,6 +42,7 @@ function CompanionScreen() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
+  const [selectedEntity, setSelectedEntity] = useState<EntityRef | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -224,7 +225,7 @@ function CompanionScreen() {
 
           {messages.map((m) => (
             <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
-              <MarkdownText text={m.text} />
+              <MarkdownText text={m.text} faction={prefs.memory.faction} onSelectEntity={setSelectedEntity} onOpenMap={setExpandedMap} />
               <MessageCards message={m} onExpandMap={setExpandedMap} />
             </View>
           ))}
@@ -268,6 +269,7 @@ function CompanionScreen() {
       </KeyboardAvoidingView>
 
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
+      <EntityTooltipModal entity={selectedEntity} onClose={() => setSelectedEntity(null)} />
       <ModelPickerModal
         visible={modelPickerOpen}
         models={models}

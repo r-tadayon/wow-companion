@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Linking, Modal, Pressable, ScrollView, Share,
+  ActivityIndicator, Image, Linking, Modal, Pressable, ScrollView, Share,
   Text, TextInput, TouchableOpacity, View, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
-import { CharacterMemory, ChatMessage, MapCardData, ModelOption } from './types';
+import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
 
 export function MessageCards({
   message,
@@ -227,6 +228,108 @@ export function SettingsModal({
           </TouchableOpacity>
         </ScrollView>
       </SafeAreaView>
+    </Modal>
+  );
+}
+
+const QUALITY_TEXT_COLORS: Record<string, string> = {
+  common: '#ffffff',
+  uncommon: '#1eff00',
+  rare: '#3b82f6',
+  epic: '#c084fc',
+  legendary: '#fb923c',
+};
+
+function parseTooltipHtml(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(tr|div|p|li|h\d)>/gi, '\n')
+    .replace(/<\/td>/gi, '  ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function EntityTooltipModal({
+  entity,
+  onClose,
+}: {
+  entity: EntityRef | null;
+  onClose: () => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [body, setBody] = useState('');
+
+  useEffect(() => {
+    if (!entity) return;
+    let cancelled = false;
+    setLoading(true);
+    setBody('');
+    fetch(`https://nether.wowhead.com/classic/tooltip/${entity.type}/${entity.id}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : '';
+        setBody(cleaned || `${entity.name} (Classic ID: ${entity.id})`);
+      })
+      .catch(() => {
+        if (!cancelled) setBody(`${entity.name} (Classic ID: ${entity.id})`);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [entity]);
+  const titleColor = entity?.quality
+    ? QUALITY_TEXT_COLORS[entity.quality.toLowerCase()] || '#f5b041'
+    : '#60a5fa';
+
+  return (
+    <Modal visible={entity !== null} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.tooltipBackdrop} onPress={onClose}>
+        <Pressable style={[styles.tooltipCard, { borderColor: titleColor }]} onPress={() => {}}>
+          {entity && (
+            <>
+              <View style={styles.tooltipHeader}>
+                <Image
+                  source={{ uri: getIconUrl(entity.icon) }}
+                  style={[styles.tooltipIconLarge, { borderColor: titleColor }]}
+                />
+                <View style={styles.flex}>
+                  <Text style={[styles.tooltipTitle, { color: titleColor }]}>{entity.name}</Text>
+                  <Text style={styles.tooltipMeta}>
+                    {entity.type === 'spell' ? 'Classic Spell / Ability' : `Classic Item (${entity.quality || 'item'})`} • ID {entity.id}
+                  </Text>
+                </View>
+              </View>
+              {loading ? (
+                <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />
+              ) : (
+                <ScrollView style={{ maxHeight: 280 }}>
+                  <Text style={styles.tooltipBody}>{body}</Text>
+                </ScrollView>
+              )}
+              <View style={styles.tooltipActions}>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
+                  onPress={() => Linking.openURL(`https://www.wowhead.com/classic/${entity.type}=${entity.id}`)}
+                >
+                  <Text style={styles.editBtn}>Open Classic DB ↗</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.modalBtn, styles.closeBtn]} onPress={onClose}>
+                  <Text style={styles.closeBtnText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }

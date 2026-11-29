@@ -29,6 +29,14 @@ export type AppPreferences = {
   memory: CharacterMemory;
 };
 
+export type EntityRef = {
+  type: 'spell' | 'item';
+  id: string;
+  name: string;
+  icon: string;
+  quality?: string;
+};
+
 export type MapCardData = {
   zone: string;
   uimapId: number;
