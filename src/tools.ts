@@ -340,10 +340,18 @@ export async function executeToolCall(
     const currentLevel =
       characterProfile?.level || parseInt(currentMemory.level || '0', 10) || 60;
     const rawTargetLevel = Number(args.targetLevel);
-    const targetLevel =
+    const inferredFromText = (() => {
+      const text = `${String(args.title || '')} ${String(args.notes || '')}`;
+      const m = text.match(/\b(?:level|lvl|lv\.?)\s*(?:\d{1,2}\s*(?:-|–|to)\s*)?(\d{1,2})\b/i);
+      return m ? Number(m[1]) : NaN;
+    })();
+    const candidateTarget =
       Number.isFinite(rawTargetLevel) && rawTargetLevel >= 10
-        ? Math.min(60, Math.round(rawTargetLevel))
-        : currentLevel;
+        ? rawTargetLevel
+        : Number.isFinite(inferredFromText) && inferredFromText >= 10
+          ? inferredFromText
+          : currentLevel;
+    const targetLevel = Math.min(60, Math.max(10, Math.round(candidateTarget)));
 
     const rawAllocs: { name: string; rank: number; tree?: string }[] = Array.isArray(args.allocations)
       ? args.allocations

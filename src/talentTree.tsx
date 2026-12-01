@@ -17,6 +17,41 @@ import { getIconUrl } from './markdown';
 import { styles } from './styles';
 import { EntityRef, TalentCardData, TalentNode, TalentTree } from './types';
 
+const SPEC_SHORT_NAMES: Record<string, string> = {
+  balance: 'Bal',
+  'feral combat': 'Feral',
+  feral: 'Feral',
+  restoration: 'Resto',
+  arms: 'Arms',
+  fury: 'Fury',
+  protection: 'Prot',
+  holy: 'Holy',
+  retribution: 'Ret',
+  'beast mastery': 'BM',
+  marksmanship: 'MM',
+  survival: 'Surv',
+  assassination: 'Assas',
+  combat: 'Combat',
+  subtlety: 'Sub',
+  discipline: 'Disc',
+  shadow: 'Shadow',
+  elemental: 'Elem',
+  enhancement: 'Enh',
+  arcane: 'Arcane',
+  fire: 'Fire',
+  frost: 'Frost',
+  affliction: 'Affl',
+  demonology: 'Demo',
+  destruction: 'Destro',
+};
+
+function shortTreeName(name: string): string {
+  const key = name.trim().toLowerCase();
+  if (SPEC_SHORT_NAMES[key]) return SPEC_SHORT_NAMES[key];
+  const first = name.trim().split(/\s+/)[0] || name;
+  return first.length > 6 ? first.slice(0, 5) : first;
+}
+
 const CELL_HEIGHT = 82;
 const ICON_SIZE = 46;
 const ICON_TOP = 6;
@@ -402,10 +437,10 @@ export function VisualTalentTree({
                 style={[styles.talentTreeTabText, active && styles.talentTreeTabTextActive]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
-                minimumFontScale={0.8}
+                minimumFontScale={0.78}
               >
-                {tr.name.split(' ')[0].slice(0, 5)} {pts}
-                {delta > 0 ? `+${delta}` : ''}
+                {shortTreeName(tr.name)} {pts}
+                {delta > 0 ? ` (+${delta})` : ''}
               </Text>
             </TouchableOpacity>
           );
