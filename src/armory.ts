@@ -5,9 +5,8 @@ const ARMORY_PROFILE_CACHE_KEY = 'wow_forever_character_profile_v1';
 export const ARMORY_STALE_MS = 15 * 60 * 1000;
 
 // Developer-configured single shared Cloudflare Worker proxy URL for all app users.
-// Set via EXPO_PUBLIC_ARMORY_PROXY_URL or paste your deployed *.workers.dev URL below once deployed.
 export const DEFAULT_ARMORY_PROXY_URL =
-  (process.env.EXPO_PUBLIC_ARMORY_PROXY_URL || '').trim();
+  (process.env.EXPO_PUBLIC_ARMORY_PROXY_URL || 'https://wow-forever-armory-proxy.chromewolf.workers.dev').trim();
 
 export function getArmoryProxyUrl(): string {
   return DEFAULT_ARMORY_PROXY_URL.replace(/\/+$/, '');
