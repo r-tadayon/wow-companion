@@ -21,6 +21,83 @@ function buildGeminiThinking(modelId: string, effort: EffortLevel) {
   return { thinkingLevel: effort === 'max' ? 'high' : effort };
 }
 
+const GEMINI_TIMEOUT_MS = 45000;
+
+function isTransientGeminiError(status: number, data: any): boolean {
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = String(data?.error?.message || '').toLowerCase();
+  const code = String(data?.error?.status || '').toUpperCase();
+  return (
+    code === 'UNAVAILABLE' ||
+    code === 'RESOURCE_EXHAUSTED' ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('temporarily unavailable')
+  );
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function postGeminiWithRetry(
+  endpoint: string,
+  apiKey: string,
+  payload: Record<string, any>,
+  maxRetries = 2
+): Promise<{ status: number; data: any }> {
+  let lastStatus = 0;
+  let lastData: any = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS) : null;
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      lastStatus = res.status;
+      lastData = await res.json().catch(() => ({
+        error: { message: `HTTP ${res.status} ${res.statusText || 'Error'}` },
+      }));
+
+      if (!lastData?.error && res.ok) {
+        return { status: res.status, data: lastData };
+      }
+      if (attempt < maxRetries && isTransientGeminiError(res.status, lastData)) {
+        await sleepMs(1500 * (attempt + 1));
+        continue;
+      }
+      return { status: res.status, data: lastData };
+    } catch (err: any) {
+      const aborted = err?.name === 'AbortError';
+      lastStatus = aborted ? 504 : 0;
+      lastData = {
+        error: {
+          message: aborted
+            ? 'Request timed out while waiting for Google Gemini.'
+            : String(err?.message || 'Network error calling Google Gemini.'),
+        },
+      };
+      if (attempt < maxRetries) {
+        await sleepMs(1500 * (attempt + 1));
+        continue;
+      }
+      return { status: lastStatus, data: lastData };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return { status: lastStatus, data: lastData };
+}
+
 export async function runAgentTurn(
   apiKey: string,
   prefs: AppPreferences,
@@ -47,22 +124,21 @@ export async function runAgentTurn(
     parts: [{ text: m.text }],
   }));
   for (let step = 0; step < 6; step++) {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
-        },
-        contents,
-        tools: GEMINI_TOOLS,
-        generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
-      }),
+    const { status, data } = await postGeminiWithRetry(endpoint, apiKey, {
+      systemInstruction: {
+        parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
+      },
+      contents,
+      tools: GEMINI_TOOLS,
+      generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
     });
 
-    const data = await res.json();
     if (data?.error) {
-      finalReply = `Google Gemini Error: ${data.error.message}`;
+      const hint =
+        isTransientGeminiError(status, data) && activePrefs.modelId !== 'gemini-3.5-flash-lite'
+          ? '\n\n(Google returned a temporary high-demand spike after retrying. Tap Send to retry or switch to Gemini 3.5 Flash-Lite.)'
+          : '';
+      finalReply = `Google Gemini Error: ${data.error.message}${hint}`;
       break;
     }
 

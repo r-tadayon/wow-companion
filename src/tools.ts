@@ -1,5 +1,6 @@
 import {
   fetchClassTalentLayout,
+  formatClassTalentCatalog,
   maxTalentPointsForLevel,
   mergePlannedTalentTrees,
   summarizeProfileForPrompt,
@@ -115,6 +116,21 @@ export const GEMINI_TOOLS = [
             entranceY: { type: 'NUMBER' },
           },
           required: ['dungeonName', 'entranceZone', 'entranceUimapId', 'entranceX', 'entranceY'],
+        },
+      },
+      {
+        name: 'get_class_talents',
+        description:
+          'Fetch the exact official WoW: Forever talent trees (including Classic+ reworked talents, row tier requirements, prerequisites, and exact descriptions) for a class. Call this before recommending talents if you need exact talent effects or are planning a build for a class not in the Armory Snapshot.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            charClass: {
+              type: 'STRING',
+              description: 'Class name (e.g. Druid, Warrior, Mage, Priest, Rogue, Hunter, Warlock, Shaman, Paladin).',
+            },
+          },
+          required: ['charClass'],
         },
       },
       {
@@ -331,6 +347,24 @@ export async function executeToolCall(
     }
     return { mapCard, toolOutput: { displayed: true, url: mapCard.url, missingFields } };
   }
+  if (name === 'get_class_talents') {
+    const charClass = String(
+      args.charClass || characterProfile?.charClass || currentMemory.charClass || 'Druid'
+    ).trim();
+    const sameClassAsProfile =
+      characterProfile?.charClass?.toLowerCase() === charClass.toLowerCase();
+    let trees =
+      sameClassAsProfile && characterProfile?.talentTrees?.length
+        ? characterProfile.talentTrees
+        : await fetchClassTalentLayout(charClass);
+    return {
+      toolOutput: {
+        charClass,
+        catalog: formatClassTalentCatalog(trees, true),
+        note: 'Use ONLY exact talent names from catalog above and respect each row req X pts and [req ...] prerequisites.',
+      },
+    };
+  }
   if (name === 'show_talent_build') {
     const charClass = String(
       args.charClass || characterProfile?.charClass || currentMemory.charClass || 'Druid'
@@ -385,32 +419,54 @@ export async function executeToolCall(
       if (mergedInfo.split) computedSplit = mergedInfo.split;
     }
 
-    const talentCard: TalentCardData = {
-      charClass,
-      title: String(args.title || `Lv.${targetLevel} WoW: Forever Build`),
-      split: computedSplit,
-      notes: String(args.notes || ''),
-      url: `https://wowforevertalent.com/${charClass.toLowerCase().replace(/[^a-z]/g, '')}`,
-      mode,
-      trees,
-    };
+    const rejectedAllocations = mergedInfo?.rejectedAllocations ?? [];
+    const remainingBudget = mergedInfo?.remainingBudget ?? 0;
+    const pointsAdded = mergedInfo?.pointsAdded ?? 0;
+    const needsRetry =
+      rejectedAllocations.length > 0 && remainingBudget > 0;
+    const completelyEmptyPlan =
+      mode === 'plan' && pointsAdded === 0 && remainingBudget > 0;
+
+    const talentCard: TalentCardData | undefined = completelyEmptyPlan
+      ? undefined
+      : {
+          charClass,
+          title: String(args.title || `Lv.${targetLevel} WoW: Forever Build`),
+          split: computedSplit,
+          notes: String(args.notes || ''),
+          url: `https://wowforevertalent.com/${charClass.toLowerCase().replace(/[^a-z]/g, '')}`,
+          mode,
+          trees,
+        };
+
     return {
       talentCard,
       toolOutput: {
-        displayed: true,
+        displayed: Boolean(talentCard),
         mode,
         currentLevel,
         targetLevel,
         maxPointsForTargetLevel: maxTalentPointsForLevel(targetLevel),
         currentSpentPoints: mergedInfo?.currentSpentPoints ?? 0,
-        pointsAdded: mergedInfo?.pointsAdded ?? 0,
+        pointsAdded,
+        remainingUnspentPoints: remainingBudget,
         totalPlannedPoints: mergedInfo?.totalPlannedPoints ?? 0,
         verifiedFinalSplit: computedSplit,
         verifiedCurrentTalents: mergedInfo?.verifiedCurrentTalents ?? [],
         verifiedPlannedAdditions: mergedInfo?.verifiedPlannedAdditions ?? [],
+        rejectedAllocations,
         clampedOverflow: mergedInfo?.clampedOverflow ?? false,
-        instruction:
-          'Your written reply MUST strictly match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit above. Do not invent other baseline talents or point counts.',
+        ...(needsRetry || completelyEmptyPlan
+          ? {
+              selfCorrectionRequired: true,
+              legallyReachableTalents: mergedInfo?.legallyReachableTalents ?? [],
+              instruction:
+                'STOP: One or more requested talents were rejected (unknown in WoW: Forever or row/prerequisite locked) leaving unspent points! Do NOT reply to the user yet. Immediately call show_talent_build AGAIN using ONLY exact talent names from legallyReachableTalents above (respecting reqTreePoints and prerequisite) so all available points are legally assigned.',
+            }
+          : {
+              instruction:
+                'Your written reply MUST strictly match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit above. Never mention any rejected talent or invent other baseline talents or point counts.',
+            }),
       },
     };
   }
@@ -547,7 +603,7 @@ CORE RULES:
 1. Tailor all advice to the user's character in Character Memory and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding") or shares new character details, call update_character_memory immediately.
 2. WOW: FOREVER & CLASSIC-ERA TERMINOLOGY + LINGO FLUENCY (STRICT):
    - Always answer specifically for official **WoW: Forever** (Classic Era 1.12 foundation + official WoW: Forever Classic+ rulesets/features). Never treat WoW: Forever as a private server and never default to Retail (Dragonflight/War Within/Midnight), TBC, WotLK, or Cataclysm mechanics.
-   - Use ONLY authentic Classic Era (1.12) and official WoW: Forever spell names, talent names, item names, zones, and mechanics. NEVER recommend later-expansion spells or talents (e.g. do NOT cite Feral Frenzy, Feral Swiftness [use Feline Swiftness], Lifebloom, Wild Growth, Starsurge, Mangle, Lacerate, Cyclone, Tree of Life, Riptide, or Beacon of Light) unless explicitly verified as a WoW: Forever Classic+ addition.
+   - Use ONLY authentic official **WoW: Forever** talent names, spell names, item names, zones, and mechanics. Note that WoW: Forever is Classic+ with its own reworked talent trees (for example, Druid Feral Combat has "Feral Swiftness", "Lacerate", and "Furor" in Feral Row 1; Restoration has "Bloom", "Living Spirit", and "Wild Growth"). NEVER guess talent names or row tiers from 2005 Vanilla 1.12 memory — ALWAYS read exact names, rows, and prerequisites from "EXACT WoW: Forever <Class> Talent Trees" in the Armory Snapshot above (or call get_class_talents for exact descriptions/other classes). Never default to Retail (Dragonflight/War Within/Midnight) mechanics.
    - Fluently understand and naturally speak classic-era WoW MMO lingo when the player uses it: "ding" (level up), "ganked" (killed in world PvP), "mob", "trash pull", "pat" (patrol), "BiS" / "pre-BiS" (Best in Slot), "VC" (The Deadmines / Edwin VanCleef), "DM" (Dire Maul at 55+ or Deadmines at ~17-22 based on level context), "WC", "BFD", "SFK", "RFK", "RFD", "SM" (GY/Lib/Arm/Cath), "ZF", "BRD", "LBRS"/"UBRS", "LFG"/"LFM", "OOM" (out of mana), "LoS" (line of sight), "CC", "aggro"/"threat", "kiting", "downranking", "mats", "BoE"/"BoP", "wipe", "corpse run", "hearth", "FP" (flight path), "AH", "twink", "alt", "proc", "DoT"/"HoT", "respec", "attunement", "world buff", etc.
    - Recommend abilities the character can actually train at their current level (or explicitly note the unlock level if mentioning a future skill, e.g., [[spell:Frenzied Regeneration]] at Lv.36 or [[spell:Innervate]] at Lv.40).
    - When unsure whether an ability or talent name exists in Classic 1.12 / WoW: Forever, verify it via search_classic_db first instead of guessing.
@@ -557,11 +613,11 @@ CORE RULES:
    - Use ONLY the verified quest givers, pickup zones, and faction filters returned by search_classic_db or prepare_dungeon_guide. Never guess pickup zones or mix up Alliance and Horde quests.
    - If a quest is only available to the opposite faction, exclude it or explicitly note it is unavailable to the player's faction.
 4. INTERACTIVE VISUAL CARDS, LIVE AH PRICES & PLANNERS (PROACTIVELY ATTACH IN CHAT):
-   - **Talent Planning / Spec Previews (show_talent_build):** Whenever the user asks how to spend remaining talent points, plan a build for a target level, or explore a different spec/PvP build, ALWAYS call show_talent_build with targetLevel and accurate WoW: Forever allocations ([{ name, rank, tree }]).
-     - Talent Point Math (STRICT): Total talent points at level L is ALWAYS (L - 9). For example: Lv.35 = 26 points; Lv.39 = 30 points (only +4 points above Lv.35!); Lv.60 = 51 points.
-     - Use mode="plan" when building on top of the player's current synced talents: NEVER invent or misstate their current talents—copy their EXACT Current Allocated Talents from the Live Armory Snapshot, and add ONLY up to (targetLevel - currentLevel) new points.
+   - **Talent Planning / Spec Previews (show_talent_build):** Whenever the user asks how to spend remaining talent points, plan a build for a target level, or explore a different spec/PvP build, ALWAYS call show_talent_build with targetLevel and ONLY exact talent names copied verbatim from "EXACT WoW: Forever <Class> Talent Trees" in the Armory Snapshot (or from get_class_talents).
+     - Talent Point Math & Row Unlocks (STRICT): Total talent points at level L is ALWAYS (L - 9) (e.g., Lv.35 = 26 pts; Lv.39 = 30 pts = ONLY +4 new pts above Lv.35; Lv.60 = 51 pts). Every Row R requires (R - 1) * 5 points already spent in THAT SAME tree (Row 1 = 0 pts, Row 2 = 5 pts, Row 3 = 10 pts, Row 4 = 15 pts, Row 5 = 20 pts, Row 6 = 25 pts, Row 7 = 30 pts). Example: if you have 5 pts in Feral and only +4 points to spend, you can reach at most 9 pts in Feral — Row 3 (req 10 pts) is ILLEGAL!
+     - Use mode="plan" when building on top of the player's current synced talents: copy their EXACT Current Allocated Talents, and add ONLY up to (targetLevel - currentLevel) new points into legally unlocked rows/prerequisites.
      - Use mode="respec" when proposing a fresh build or switching specs (e.g., PvP Feral respec).
-     - After calling show_talent_build, your written reply MUST match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit from toolOutput verbatim!
+     - Self-Correction: If show_talent_build returns selfCorrectionRequired=true or rejectedAllocations, call show_talent_build AGAIN immediately using ONLY talents from legallyReachableTalents before answering. Your final written reply MUST match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit from the final toolOutput verbatim!
    - **Live Auction House Prices & Crates (check_auction_price):** Whenever the user asks about Auction House prices, gold-making mats, or merchant faction rep crates (search "Waylaid Crate"!), ALWAYS call check_auction_price first. List specific verified item names with their exact lowest buyout prices from verifiedAuctionItems for the player's region, ruleset, and faction—never invent price ranges!
    - **BiS & Target-Level Gear Previews (show_gear_loadout):** Whenever the user asks for BiS gear, target-level gear (e.g., Lv.39 twink/leveling set), or profession + dungeon/quest gear loadouts, ALWAYS call show_gear_loadout with recommended items per slot and their exact source (respecting any constraints like no BoE rares/epics). The app overlays your picks onto their interactive Paper-Doll character display.
    - **Inline Entity Tags (MANDATORY FOR SPELLS, ITEMS, AH ITEMS, AND LOCATIONS):**

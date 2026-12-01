@@ -37,6 +37,45 @@ export function maxTalentPointsForLevel(level?: number): number {
   return Math.min(51, Math.max(0, Math.floor(level) - 9));
 }
 
+export function formatClassTalentCatalog(
+  trees: TalentTree[],
+  includeDescriptions = false
+): string {
+  if (!trees || trees.length === 0) return '';
+  const blocks: string[] = [];
+  for (const tr of trees) {
+    const byKey = new Map<string, string>();
+    for (const n of tr.talents) {
+      if (n.nodeKey) byKey.set(n.nodeKey, n.name);
+    }
+    const rows = new Map<number, typeof tr.talents>();
+    for (const n of tr.talents) {
+      const r = n.row || 1;
+      const list = rows.get(r) || [];
+      list.push(n);
+      rows.set(r, list);
+    }
+    const rowKeys = Array.from(rows.keys()).sort((a, b) => a - b);
+    const rowLines: string[] = [];
+    for (const r of rowKeys) {
+      const reqPts = (r - 1) * 5;
+      const nodes = (rows.get(r) || []).sort((a, b) => (a.col || 1) - (b.col || 1));
+      const items = nodes.map((n) => {
+        const prereqName = n.prerequisite ? byKey.get(n.prerequisite) : undefined;
+        const prereqTag = prereqName ? ` [req ${prereqName}]` : '';
+        const desc =
+          includeDescriptions && (n.description || n.ranks?.[0]?.text)
+            ? `: ${(n.description || n.ranks?.[0]?.text || '').replace(/\s+/g, ' ').slice(0, 110)}`
+            : '';
+        return `${n.name} (${n.rank}/${n.maxRank || 5})${prereqTag}${desc}`;
+      });
+      rowLines.push(`  R${r} (req ${reqPts} pts): ${items.join(' | ')}`);
+    }
+    blocks.push(`${tr.name} [currently ${tr.points} pts]:\n${rowLines.join('\n')}`);
+  }
+  return blocks.join('\n');
+}
+
 export function mergePlannedTalentTrees(
   baseTrees: TalentTree[],
   currentProfileTrees: TalentTree[] | undefined,
@@ -50,8 +89,20 @@ export function mergePlannedTalentTrees(
   pointsAdded: number;
   totalPlannedPoints: number;
   maxPointsForTargetLevel?: number;
+  remainingBudget: number;
   verifiedCurrentTalents: string[];
   verifiedPlannedAdditions: string[];
+  rejectedAllocations: string[];
+  legallyReachableTalents: {
+    tree: string;
+    row: number;
+    name: string;
+    currentRank: number;
+    maxRank: number;
+    reqTreePoints: number;
+    prerequisite?: string;
+    summary?: string;
+  }[];
   clampedOverflow: boolean;
 } {
   const currentMap = new Map<string, number>();
@@ -100,6 +151,7 @@ export function mergePlannedTalentTrees(
       ? Math.max(0, maxPointsForTargetLevel - currentSpentPoints)
       : 51 - currentSpentPoints;
   let clampedOverflow = false;
+  const rejectedAllocations: string[] = [];
 
   // Helper to locate a node inside workingTrees
   const findTarget = (name: string, treeHint?: string) => {
@@ -117,25 +169,38 @@ export function mergePlannedTalentTrees(
     return null;
   };
 
-  // Sort requested allocations so lower rows (tier prerequisites) are applied before deeper rows
-  const resolvedRequests = allocations
+  // Resolve and record any non-existent talent names immediately
+  const resolvedRequests: {
+    idx: number;
+    rawName: string;
+    reqRank: number;
+    match: NonNullable<ReturnType<typeof findTarget>>;
+  }[] = [];
+
+  allocations
     .filter((a) => a && typeof a.name === 'string' && a.name.trim())
-    .map((a, idx) => {
+    .forEach((a, idx) => {
       const match = findTarget(a.name, a.tree);
-      return {
+      if (!match) {
+        rejectedAllocations.push(
+          `"${a.name.trim()}" does not exist in WoW: Forever talent trees for this class.`
+        );
+        return;
+      }
+      resolvedRequests.push({
         idx,
+        rawName: a.name.trim(),
         reqRank: Math.max(0, Math.round(Number(a.rank || 0))),
         match,
-      };
-    })
-    .filter((r): r is { idx: number; reqRank: number; match: NonNullable<ReturnType<typeof findTarget>> } => Boolean(r.match));
+      });
+    });
 
   // Multiple passes ensure prerequisite & tier unlocks resolve cleanly
   const ordered = [...resolvedRequests].sort(
     (a, b) => (a.match.node.row || 1) - (b.match.node.row || 1) || a.idx - b.idx
   );
 
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     let progress = false;
     for (const req of ordered) {
       const { tr, node } = req.match;
@@ -171,6 +236,90 @@ export function mergePlannedTalentTrees(
       progress = true;
     }
     if (!progress) break;
+  }
+
+  // Record exact reasons for any requested allocations that could not be fully applied
+  for (const req of ordered) {
+    const { tr, node } = req.match;
+    const maxR = node.maxRank || 5;
+    const desired = Math.min(maxR, req.reqRank);
+    const applied = node.plannedRank ?? node.rank;
+    if (desired > applied) {
+      const rowNum = node.row || 1;
+      const reqTreePoints = (rowNum - 1) * 5;
+      if ((tr.plannedPoints ?? 0) < reqTreePoints) {
+        rejectedAllocations.push(
+          `"${node.name}" (${tr.name} Row ${rowNum}) requires ${reqTreePoints} points in ${tr.name}, but only ${tr.plannedPoints ?? 0} points are in ${tr.name}.`
+        );
+      } else if (node.prerequisite) {
+        const parent = tr.talents.find((p) => p.nodeKey === node.prerequisite);
+        if (parent && (parent.plannedRank ?? parent.rank) < (parent.maxRank || 1)) {
+          rejectedAllocations.push(
+            `"${node.name}" requires prerequisite "${parent.name}" (${parent.maxRank || 1}/${parent.maxRank || 1}).`
+          );
+          continue;
+        }
+        rejectedAllocations.push(
+          `"${node.name}" capped at ${applied}/${maxR} (target level ${targetLevel || 60} point limit reached).`
+        );
+      } else {
+        rejectedAllocations.push(
+          `"${node.name}" capped at ${applied}/${maxR} (target level ${targetLevel || 60} point limit reached).`
+        );
+      }
+    }
+  }
+
+  // Compute every legally reachable talent from the baseline given total budget for targetLevel
+  const totalAddBudget =
+    maxPointsForTargetLevel !== undefined
+      ? Math.max(0, maxPointsForTargetLevel - currentSpentPoints)
+      : Math.max(0, 51 - currentSpentPoints);
+  const legallyReachableTalents: {
+    tree: string;
+    row: number;
+    name: string;
+    currentRank: number;
+    maxRank: number;
+    reqTreePoints: number;
+    prerequisite?: string;
+    summary?: string;
+  }[] = [];
+
+  for (const tr of workingTrees) {
+    const nodeByKey = new Map(tr.talents.map((n) => [n.nodeKey || '', n]));
+    const maxReachableTreePts = tr.points + totalAddBudget;
+    for (const node of tr.talents) {
+      const maxR = node.maxRank || 5;
+      if (node.rank >= maxR) continue;
+      const rowNum = node.row || 1;
+      const reqTreePoints = (rowNum - 1) * 5;
+      // Must be able to reach reqTreePoints AND still have at least 1 point left to put in this node
+      if (reqTreePoints >= maxReachableTreePts && reqTreePoints > tr.points) continue;
+      if (tr.points < reqTreePoints && reqTreePoints - tr.points >= totalAddBudget) continue;
+
+      let prereqName: string | undefined;
+      if (node.prerequisite) {
+        const parent = nodeByKey.get(node.prerequisite);
+        if (parent) {
+          prereqName = parent.name;
+          const prereqGap = Math.max(0, (parent.maxRank || 1) - parent.rank);
+          if (prereqGap >= totalAddBudget) continue;
+        }
+      }
+
+      const rawDesc = node.ranks?.[0]?.text || node.description || '';
+      legallyReachableTalents.push({
+        tree: tr.name,
+        row: rowNum,
+        name: node.name,
+        currentRank: node.rank,
+        maxRank: maxR,
+        reqTreePoints,
+        ...(prereqName ? { prerequisite: prereqName } : {}),
+        ...(rawDesc ? { summary: rawDesc.replace(/\s+/g, ' ').slice(0, 110) } : {}),
+      });
+    }
   }
 
   // Recompute descriptions and verified summaries
@@ -229,8 +378,11 @@ export function mergePlannedTalentTrees(
     pointsAdded: Math.max(0, totalPlannedPoints - currentSpentPoints),
     totalPlannedPoints,
     maxPointsForTargetLevel,
+    remainingBudget: budgetRemaining,
     verifiedCurrentTalents,
     verifiedPlannedAdditions,
+    rejectedAllocations,
+    legallyReachableTalents,
     clampedOverflow,
   };
 }
@@ -420,6 +572,12 @@ export function summarizeProfileForPrompt(profile: CharacterProfile | null): str
       return `${t.name} (${t.points}): ${spent.length > 0 ? spent.join(', ') : 'none'}`;
     });
     lines.push(`EXACT Current Allocated Talents (DO NOT invent other baseline talents): ${byTree.join(' | ')}`);
+    const catalog = formatClassTalentCatalog(profile.talentTrees, false);
+    if (catalog) {
+      lines.push(
+        `EXACT WoW: Forever ${profile.charClass || 'Class'} Talent Trees (ONLY use these exact talent names and respect each Row's "req X pts" in that tree and [req ...] prerequisites):\n${catalog}`
+      );
+    }
   }
 
   if (profile.professions.length > 0) {
