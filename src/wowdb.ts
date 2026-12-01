@@ -16,6 +16,28 @@ export type ResolvedClassicEntity = EntityRef & {
   cachedAt?: number;
 };
 
+export type ResolvedSpellRankMatch = {
+  id: string;
+  name: string;
+  rankNum?: number;
+  maxRank?: number;
+  reqLevel?: number;
+  rankLabel?: string;
+  icon?: string;
+};
+
+const CLASS_BITMASKS: Record<string, number> = {
+  warrior: 1,
+  paladin: 2,
+  hunter: 4,
+  rogue: 8,
+  priest: 16,
+  shaman: 64,
+  mage: 128,
+  warlock: 256,
+  druid: 1024,
+};
+
 export type ClassicQuestEntry = {
   id: number;
   name: string;
@@ -248,6 +270,14 @@ export function resolveSpellRank(
 const TOOLTIP_CACHE = new Map<string, Promise<ResolvedTooltip>>();
 const RESOLVED_ENTITY_MEM = new Map<string, ResolvedClassicEntity>();
 const RESOLVED_ENTITY_INFLIGHT = new Map<string, Promise<ResolvedClassicEntity | null>>();
+const SPELL_RANKS_MEM = new Map<
+  string,
+  { id: number; name: string; rankNum: number; reqLevel: number; chrclass?: number; icon?: string }[]
+>();
+const SPELL_RANKS_INFLIGHT = new Map<
+  string,
+  Promise<{ id: number; name: string; rankNum: number; reqLevel: number; chrclass?: number; icon?: string }[]>
+>();
 let storageHydrationPromise: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -545,12 +575,16 @@ function extractListviewsFromHtml(html: string): {
   npcs: any[];
   items: any[];
   spells: any[];
+  abilities: any[];
+  talents: any[];
 } {
   const out = {
     quests: [] as any[],
     npcs: [] as any[],
     items: [] as any[],
     spells: [] as any[],
+    abilities: [] as any[],
+    talents: [] as any[],
   };
 
   let cursor = 0;
@@ -572,9 +606,14 @@ function extractListviewsFromHtml(html: string): {
           ? 'npcs'
           : idKey === 'items' || idKey === 'drops' || tplKey === 'item'
             ? 'items'
-            : idKey === 'spells' || tplKey === 'spell'
-              ? 'spells'
-              : null;
+            : idKey === 'abilities'
+              ? 'abilities'
+              : idKey === 'talents'
+                ? 'talents'
+                : idKey === 'spells' ||
+                    (tplKey === 'spell' && idKey !== 'npc-abilities' && idKey !== 'uncategorized-spells')
+                  ? 'spells'
+                  : null;
 
     if (!target || out[target].length > 0) continue;
 
@@ -599,6 +638,10 @@ function extractListviewsFromHtml(html: string): {
         out[target] = rows;
       }
     }
+  }
+
+  if (out.spells.length === 0) {
+    out.spells = out.abilities.length > 0 ? out.abilities : out.talents;
   }
 
   return out;
@@ -814,6 +857,144 @@ export async function resolveClassicEntity(
 
   RESOLVED_ENTITY_INFLIGHT.set(key, task);
   return task;
+}
+
+async function fetchClassicSpellRanks(
+  cleanName: string
+): Promise<
+  { id: number; name: string; rankNum: number; reqLevel: number; chrclass?: number; icon?: string }[]
+> {
+  const key = cleanName.toLowerCase();
+  const cached = SPELL_RANKS_MEM.get(key);
+  if (cached) return cached;
+
+  const inflight = SPELL_RANKS_INFLIGHT.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      const html = await fetchTextSafe(
+        `https://www.wowhead.com/classic/search?q=${encodeURIComponent(cleanName)}`
+      );
+      if (!html) return [];
+      const parsed = extractListviewsFromHtml(html);
+      const rawPool =
+        parsed.abilities.length > 0
+          ? parsed.abilities
+          : parsed.talents.length > 0
+            ? parsed.talents
+            : parsed.spells;
+
+      const lower = cleanName.toLowerCase();
+      const exactRows = rawPool.filter(
+        (r) => String(r?.name || '').trim().toLowerCase() === lower && Number(r?.id) > 0
+      );
+      if (exactRows.length === 0) return [];
+
+      // Exclude SoD-only rune duplicates (id >= 400000) when classic entries exist
+      const classicOnly = exactRows.filter((r) => Number(r.id) < 400000);
+      const source = classicOnly.length > 0 ? classicOnly : exactRows;
+
+      const mapped = source.map((r) => {
+        const rankMatch = String(r.rank || '').match(/rank\s*(\d+)/i);
+        const rankNum = rankMatch ? Number(rankMatch[1]) : 0;
+        const reqLevel = typeof r.level === 'number' && Number.isFinite(r.level) ? r.level : 0;
+        return {
+          id: Number(r.id),
+          name: String(r.name || cleanName).trim(),
+          rankNum,
+          reqLevel,
+          chrclass: typeof r.chrclass === 'number' ? r.chrclass : undefined,
+          icon: typeof r.icon === 'string' ? r.icon : undefined,
+        };
+      });
+
+      mapped.sort((a, b) => a.rankNum - b.rankNum || a.reqLevel - b.reqLevel || a.id - b.id);
+      SPELL_RANKS_MEM.set(key, mapped);
+      return mapped;
+    } catch {
+      return [];
+    } finally {
+      SPELL_RANKS_INFLIGHT.delete(key);
+    }
+  })();
+
+  SPELL_RANKS_INFLIGHT.set(key, task);
+  return task;
+}
+
+export async function resolveSpellRankForLevel(
+  rawName: string,
+  levelStr?: string,
+  charClass?: string
+): Promise<ResolvedSpellRankMatch | null> {
+  const explicitMatch = rawName.match(/\(rank\s*(\d+)\)/i);
+  const explicitRank = explicitMatch ? Number(explicitMatch[1]) : null;
+  const cleanName = rawName.replace(/\s*\(rank\s*\d+\)/i, '').trim();
+  if (!cleanName) return null;
+
+  const allRanks = await fetchClassicSpellRanks(cleanName);
+  if (allRanks.length === 0) return null;
+
+  const classMask = charClass ? CLASS_BITMASKS[charClass.trim().toLowerCase()] : undefined;
+  const classMatched = classMask
+    ? allRanks.filter((r) => r.chrclass && (r.chrclass & classMask) !== 0)
+    : [];
+  const pool = classMatched.length > 0 ? classMatched : allRanks;
+
+  const rankedPool = pool.filter((r) => r.rankNum > 0);
+  const candidates = rankedPool.length > 0 ? rankedPool : pool;
+  const maxRank = rankedPool.length > 0 ? Math.max(...rankedPool.map((r) => r.rankNum)) : undefined;
+
+  const parsedLevel = parseInt(levelStr || '', 10);
+  const hasLevel = Number.isFinite(parsedLevel) && parsedLevel > 0;
+
+  let chosen = candidates[candidates.length - 1];
+  let rankLabel: string | undefined;
+
+  if (explicitRank && rankedPool.length > 0) {
+    const exact = rankedPool.find((r) => r.rankNum === explicitRank);
+    if (exact) {
+      chosen = exact;
+      rankLabel = `Rank ${exact.rankNum}${maxRank ? `/${maxRank}` : ''}${
+        exact.reqLevel > 0 ? ` (Req. Lv.${exact.reqLevel})` : ''
+      }`;
+    }
+  } else if (hasLevel && candidates.length > 0) {
+    const obtainable = candidates.filter((r) => r.reqLevel <= parsedLevel);
+    if (obtainable.length > 0) {
+      chosen = obtainable[obtainable.length - 1];
+      if (chosen.rankNum > 0 && maxRank && maxRank > 1) {
+        rankLabel =
+          chosen.rankNum === maxRank
+            ? `Rank ${chosen.rankNum}/${maxRank} (Max Rank)`
+            : `Rank ${chosen.rankNum}/${maxRank} • Max for Lv.${parsedLevel}${
+                chosen.reqLevel > 0 ? ` (Lv.${chosen.reqLevel})` : ''
+              }`;
+      } else if (chosen.reqLevel > 0) {
+        rankLabel = `Requires Lv.${chosen.reqLevel}`;
+      }
+    } else {
+      chosen = candidates[0];
+      if (chosen.rankNum > 0 && maxRank) {
+        rankLabel = `Rank ${chosen.rankNum}/${maxRank} (Unlocks at Lv.${chosen.reqLevel})`;
+      } else if (chosen.reqLevel > 0) {
+        rankLabel = `Unlocks at Lv.${chosen.reqLevel}`;
+      }
+    }
+  } else if (chosen.rankNum > 0 && maxRank && maxRank > 1) {
+    rankLabel = `Rank ${chosen.rankNum}/${maxRank} (Max Rank)`;
+  }
+
+  return {
+    id: String(chosen.id),
+    name: chosen.name,
+    rankNum: chosen.rankNum > 0 ? chosen.rankNum : undefined,
+    maxRank,
+    reqLevel: chosen.reqLevel > 0 ? chosen.reqLevel : undefined,
+    rankLabel,
+    icon: chosen.icon ? cleanIconSlug(chosen.icon) : undefined,
+  };
 }
 
 export async function prefetchEntitiesInText(text: string): Promise<void> {

@@ -270,7 +270,12 @@ function CompanionScreen() {
       </KeyboardAvoidingView>
 
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
-      <EntityTooltipModal entity={selectedEntity} onClose={() => setSelectedEntity(null)} />
+      <EntityTooltipModal
+        entity={selectedEntity}
+        characterLevel={prefs.memory.level}
+        characterClass={prefs.memory.charClass}
+        onClose={() => setSelectedEntity(null)}
+      />
       <ModelPickerModal
         visible={modelPickerOpen}
         models={models}

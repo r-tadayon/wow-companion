@@ -8,7 +8,12 @@ import { WebView } from 'react-native-webview';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
 import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
-import { CLASSIC_DB_USER_AGENT, normalizeQualityName, resolveClassicEntity } from './wowdb';
+import {
+  CLASSIC_DB_USER_AGENT,
+  normalizeQualityName,
+  resolveClassicEntity,
+  resolveSpellRankForLevel,
+} from './wowdb';
 
 export function MessageCards({
   message,
@@ -260,17 +265,23 @@ function parseTooltipHtml(html: string): string {
 
 export function EntityTooltipModal({
   entity,
+  characterLevel,
+  characterClass,
   onClose,
 }: {
   entity: EntityRef | null;
+  characterLevel?: string;
+  characterClass?: string;
   onClose: () => void;
 }) {
   const [activeEntity, setActiveEntity] = useState<EntityRef | null>(entity);
+  const [rankLabel, setRankLabel] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [body, setBody] = useState('');
 
   useEffect(() => {
     setActiveEntity(entity);
+    setRankLabel(undefined);
     if (!entity) return;
     let cancelled = false;
     setLoading(true);
@@ -280,6 +291,28 @@ export function EntityTooltipModal({
       try {
         let target: EntityRef = entity;
         let cachedBody = '';
+
+        if (target.type === 'spell') {
+          const rankMatch = await resolveSpellRankForLevel(
+            target.name,
+            characterLevel,
+            characterClass
+          );
+          if (cancelled) return;
+          if (rankMatch) {
+            target = {
+              ...target,
+              id: rankMatch.id,
+              name: rankMatch.name || target.name,
+              icon:
+                rankMatch.icon && rankMatch.icon !== 'inv_misc_questionmark'
+                  ? rankMatch.icon
+                  : target.icon,
+            };
+            setActiveEntity(target);
+            setRankLabel(rankMatch.rankLabel);
+          }
+        }
 
         if (!target.id || target.id === '0') {
           const resolved = await resolveClassicEntity(target.type, target.name);
@@ -336,7 +369,7 @@ export function EntityTooltipModal({
     })();
 
     return () => { cancelled = true; };
-  }, [entity]);
+  }, [entity, characterLevel, characterClass]);
 
   const shown = activeEntity || entity;
   const titleColor = shown?.quality
@@ -363,7 +396,9 @@ export function EntityTooltipModal({
                 <View style={styles.flex}>
                   <Text style={[styles.tooltipTitle, { color: titleColor }]}>{shown.name}</Text>
                   <Text style={styles.tooltipMeta}>
-                    {shown.type === 'spell' ? 'Classic Spell / Ability' : `Classic Item (${shown.quality || 'item'})`}
+                    {shown.type === 'spell'
+                      ? rankLabel || 'Classic Spell / Ability'
+                      : `Classic Item (${shown.quality || 'item'})`}
                     {hasNumericId ? ` • ID ${shown.id}` : ''}
                   </Text>
                 </View>
