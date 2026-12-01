@@ -73,7 +73,8 @@ export type ClassicDbSearchResult = {
 
 const ENTITY_STORAGE_KEY = 'wow_classic_entity_cache_v1';
 const MAX_STORED_ENTITIES = 400;
-const FETCH_TIMEOUT_MS = 6500;
+const FETCH_TIMEOUT_MS = 8000;
+const PREFETCH_CONCURRENCY = 4;
 export const CLASSIC_DB_USER_AGENT = 'WowForeverCompanion/1.0';
 
 const QUALITY_COLORS: Record<number, string> = {
@@ -407,24 +408,52 @@ async function fetchWithTimeout(
   }
 }
 
-async function fetchJsonSafe(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<any | null> {
-  try {
-    const res = await fetchWithTimeout(url, timeoutMs);
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchTextSafe(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string | null> {
-  try {
-    const res = await fetchWithTimeout(url, timeoutMs);
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
+async function fetchJsonSafe(
+  url: string,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  retries = 1
+): Promise<any | null> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, timeoutMs);
+      if (res.ok) {
+        return await res.json();
+      }
+      if (res.status !== 429 && res.status < 500) {
+        return null;
+      }
+    } catch {}
+    if (attempt < retries) {
+      await delay(250 * (attempt + 1));
+    }
   }
+  return null;
+}
+
+async function fetchTextSafe(
+  url: string,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  retries = 1
+): Promise<string | null> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, timeoutMs);
+      if (res.ok) {
+        return await res.text();
+      }
+      if (res.status !== 429 && res.status < 500) {
+        return null;
+      }
+    } catch {}
+    if (attempt < retries) {
+      await delay(250 * (attempt + 1));
+    }
+  }
+  return null;
 }
 
 export function parseWowheadHtml(html: string): string[] {
@@ -444,19 +473,15 @@ export function parseWowheadHtml(html: string): string[] {
     .filter(Boolean);
 }
 
-async function fetchSuggestions(query: string): Promise<any[]> {
+async function fetchSuggestions(
+  query: string,
+  flavor: 'classic' | 'tbc' = 'classic'
+): Promise<any[]> {
   const encoded = encodeURIComponent(query);
-  const endpoints = [
-    `https://www.wowhead.com/classic/search/suggestions-template?q=${encoded}`,
-    `https://nether.wowhead.com/classic/search/suggestions-template?q=${encoded}`,
-  ];
-  for (const url of endpoints) {
-    const data = await fetchJsonSafe(url);
-    if (Array.isArray(data?.results) && data.results.length > 0) {
-      return data.results;
-    }
-  }
-  return [];
+  const data = await fetchJsonSafe(
+    `https://www.wowhead.com/${flavor}/search/suggestions-template?q=${encoded}`
+  );
+  return Array.isArray(data?.results) ? data.results : [];
 }
 
 function extractJsonArrayFromIndex(source: string, openBracketIndex: number): any[] | null {
@@ -730,10 +755,10 @@ export async function resolveClassicEntity(
   const task = (async (): Promise<ResolvedClassicEntity | null> => {
     try {
       const targetType = type === 'spell' ? 6 : 3;
-      const suggestions = await fetchSuggestions(cleanName);
+      const suggestions = await fetchSuggestions(cleanName, 'classic');
       let candidates = suggestions.filter((r) => Number(r?.type) === targetType);
 
-      // Fallback to Wowhead Classic HTML search Listview if suggestions had no match
+      // Fallback 1: Wowhead Classic HTML search Listview if suggestions had no match
       if (candidates.length === 0) {
         const html = await fetchTextSafe(
           `https://www.wowhead.com/classic/search?q=${encodeURIComponent(cleanName)}`
@@ -744,11 +769,24 @@ export async function resolveClassicEntity(
         }
       }
 
+      // Fallback 2: TBC Classic suggestions for renamed talents/abilities (e.g. Feral Swiftness -> Feline Swiftness ID 24866)
+      if (candidates.length === 0) {
+        const tbcSuggestions = await fetchSuggestions(cleanName, 'tbc');
+        candidates = tbcSuggestions.filter((r) => Number(r?.type) === targetType);
+      }
+
       const chosen = pickBestCandidate(candidates, cleanName, type);
       if (!chosen?.id) return null;
 
       const idStr = String(chosen.id);
-      const tip = await fetchTooltipPayload(type, idStr);
+      const sugIcon = cleanIconSlug(chosen.icon);
+      const hasValidSugIcon = sugIcon !== 'inv_misc_questionmark';
+      const hasSugQuality = type === 'spell' || chosen.quality !== undefined;
+
+      // Avoid a redundant second network round-trip when suggestions-template already gave us
+      // the verified numeric ID, icon slug, and (for items) quality tier.
+      const tip =
+        hasValidSugIcon && hasSugQuality ? null : await fetchTooltipPayload(type, idStr);
       const iconSlug = cleanIconSlug(tip?.icon || chosen.icon);
       const resolvedName = String(tip?.name || chosen.name || cleanName).trim();
       const quality =
@@ -776,6 +814,45 @@ export async function resolveClassicEntity(
 
   RESOLVED_ENTITY_INFLIGHT.set(key, task);
   return task;
+}
+
+export async function prefetchEntitiesInText(text: string): Promise<void> {
+  if (!text) return;
+  await hydrateEntityCache();
+
+  const matches = text.matchAll(/\[\[(spell|item):([^\]]+)\]\]/g);
+  const queue: { type: 'spell' | 'item'; name: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const m of matches) {
+    const type = m[1] as 'spell' | 'item';
+    const parts = m[2].split('|').map((s) => s.trim());
+    let name = parts[0] || '';
+    if (parts.length >= 3) {
+      name = parts[2] || parts[0] || '';
+    } else if (parts.length === 2 && /^\d+$/.test(parts[0])) {
+      name = parts[1] || '';
+    }
+    const clean = name.trim();
+    if (!clean) continue;
+    const key = entityCacheKey(type, clean);
+    if (seen.has(key) || RESOLVED_ENTITY_MEM.has(key)) continue;
+    seen.add(key);
+    queue.push({ type, name: clean });
+  }
+
+  if (queue.length === 0) return;
+
+  let index = 0;
+  const workerCount = Math.min(PREFETCH_CONCURRENCY, queue.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (index < queue.length) {
+        const current = queue[index++];
+        await resolveClassicEntity(current.type, current.name).catch(() => null);
+      }
+    })
+  );
 }
 
 export async function searchClassicDatabase(

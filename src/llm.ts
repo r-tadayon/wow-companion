@@ -7,6 +7,7 @@ import {
   MapCardData,
   TalentCardData,
 } from './types';
+import { prefetchEntitiesInText } from './wowdb';
 
 function buildGeminiThinking(modelId: string, effort: EffortLevel) {
   if (modelId === 'gemini-3.5-flash-lite') {
@@ -87,5 +88,8 @@ export async function runAgentTurn(
     finalReply = `${attachedMap.label} is in ${attachedMap.zone} (${attachedMap.x}, ${attachedMap.y}). Tap the map below to expand.`;
   }
 
-  return { reply: finalReply || 'Updated.', mapCard: attachedMap, talentCard: attachedTalent, auctionCard: attachedAuction };
+  const replyText = finalReply || 'Updated.';
+  await prefetchEntitiesInText(replyText);
+
+  return { reply: replyText, mapCard: attachedMap, talentCard: attachedTalent, auctionCard: attachedAuction };
 }
