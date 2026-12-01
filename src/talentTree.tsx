@@ -401,9 +401,11 @@ export function VisualTalentTree({
               <Text
                 style={[styles.talentTreeTabText, active && styles.talentTreeTabTextActive]}
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
               >
-                {tr.name.split(' ')[0]} ({pts}
-                {delta > 0 ? ` +${delta}` : ''})
+                {tr.name.split(' ')[0].slice(0, 5)} {pts}
+                {delta > 0 ? `+${delta}` : ''}
               </Text>
             </TouchableOpacity>
           );

@@ -143,17 +143,45 @@ export function EntityPill({
 type InlineHandlers = {
   faction?: string;
   onSelectEntity?: (entity: EntityRef) => void;
+  onSelectAuction?: (itemName: string) => void;
   onOpenMap?: (map: MapCardData) => void;
 };
 
+const NON_ENTITY_LABELS = new Set([
+  'auction house',
+  'bank',
+  'mailbox',
+  'guild bank',
+  'flight master',
+  'flight path',
+  'innkeeper',
+]);
+
 function renderInline(line: string, keyPrefix: string, handlers: InlineHandlers) {
-  const pattern = /(\[\[(?:spell|item|map):[^\]]+\]\]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const pattern = /(\[\[(?:spell|item|map|ah):[^\]]+\]\]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   const tokens = line.split(pattern);
   return tokens.map((part, idx) => {
     if (!part) return null;
     const key = `${keyPrefix}-${idx}`;
+    if (part.startsWith('[[ah:') && part.endsWith(']]')) {
+      const raw = part.slice(5, -2).trim();
+      const [itemName = raw, displayLabel] = raw.split('|').map((s) => s.trim());
+      if (!itemName) return null;
+      return (
+        <Pressable
+          key={key}
+          style={styles.ahLinkPill}
+          onPress={() => handlers.onSelectAuction?.(itemName)}
+        >
+          <Text style={styles.ahLinkText}>{displayLabel || itemName}</Text>
+        </Pressable>
+      );
+    }
     if (part.startsWith('[[spell:') && part.endsWith(']]')) {
       const parsed = parseEntityTag('spell', part.slice(8, -2));
+      if (NON_ENTITY_LABELS.has(parsed.name.toLowerCase())) {
+        return <Text key={key} style={styles.mdBold}>{parsed.name}</Text>;
+      }
       return (
         <EntityPill
           key={key}
@@ -167,6 +195,9 @@ function renderInline(line: string, keyPrefix: string, handlers: InlineHandlers)
     }
     if (part.startsWith('[[item:') && part.endsWith(']]')) {
       const parsed = parseEntityTag('item', part.slice(7, -2));
+      if (NON_ENTITY_LABELS.has(parsed.name.toLowerCase())) {
+        return <Text key={key} style={styles.mdBold}>{parsed.name}</Text>;
+      }
       return (
         <EntityPill
           key={key}
@@ -226,14 +257,16 @@ export function MarkdownText({
   text,
   faction,
   onSelectEntity,
+  onSelectAuction,
   onOpenMap,
 }: {
   text: string;
   faction?: string;
   onSelectEntity?: (entity: EntityRef) => void;
+  onSelectAuction?: (itemName: string) => void;
   onOpenMap?: (map: MapCardData) => void;
 }) {
-  const handlers: InlineHandlers = { faction, onSelectEntity, onOpenMap };
+  const handlers: InlineHandlers = { faction, onSelectEntity, onSelectAuction, onOpenMap };
   const blocks = text.split(/(```[\s\S]*?```)/g);
   return (
     <View style={styles.mdBlock}>

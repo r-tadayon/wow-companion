@@ -19,7 +19,7 @@ import {
 } from './src/auth';
 import { CharacterSheetModal } from './src/characterSheet';
 import {
-  EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
+  AuctionPreviewModal, EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
 import { ExpandedGearModal } from './src/gearPaperDoll';
 import { runAgentTurn } from './src/llm';
@@ -76,6 +76,7 @@ function CompanionScreen() {
   const [expandedTalent, setExpandedTalent] = useState<TalentCardData | null>(null);
   const [expandedGear, setExpandedGear] = useState<GearLoadoutCardData | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<EntityRef | null>(null);
+  const [selectedAuctionItem, setSelectedAuctionItem] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -396,13 +397,20 @@ function CompanionScreen() {
 
           {messages.map((m) => (
             <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
-              <MarkdownText text={m.text} faction={prefs.memory.faction} onSelectEntity={setSelectedEntity} onOpenMap={setExpandedMap} />
+              <MarkdownText
+                text={m.text}
+                faction={prefs.memory.faction}
+                onSelectEntity={setSelectedEntity}
+                onSelectAuction={setSelectedAuctionItem}
+                onOpenMap={setExpandedMap}
+              />
               <MessageCards
                 message={m}
                 onExpandMap={setExpandedMap}
                 onExpandTalent={setExpandedTalent}
                 onExpandGear={setExpandedGear}
                 onSelectEntity={setSelectedEntity}
+                onSelectAuction={setSelectedAuctionItem}
               />
             </View>
           ))}
@@ -473,6 +481,13 @@ function CompanionScreen() {
         characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}
         characterClass={characterProfile?.charClass || prefs.memory.charClass}
         onClose={() => setSelectedEntity(null)}
+      />
+      <AuctionPreviewModal
+        itemName={selectedAuctionItem}
+        region={characterProfile?.region || prefs.memory.region}
+        ruleset={characterProfile?.ruleset || prefs.memory.ruleset}
+        faction={characterProfile?.faction || prefs.memory.faction}
+        onClose={() => setSelectedAuctionItem(null)}
       />
       <ModelPickerModal
         visible={modelPickerOpen}

@@ -1,8 +1,10 @@
 import {
   fetchClassTalentLayout,
+  maxTalentPointsForLevel,
   mergePlannedTalentTrees,
   summarizeProfileForPrompt,
 } from './armory';
+import { searchAuctionPrices } from './auction';
 import {
   AuctionCardData,
   CharacterMemory,
@@ -118,7 +120,7 @@ export const GEMINI_TOOLS = [
       {
         name: 'show_talent_build',
         description:
-          'Render an interactive visual WoW: Forever talent tree card directly in chat (with spec tabs, tree artwork, dependency arrows, and clickable tooltips). Use mode="plan" to keep the player\'s existing synced talents and highlight recommended additions, or mode="respec" to show a full fresh build (e.g., PvP or off-spec).',
+          'Render an interactive visual WoW: Forever talent tree card directly in chat (with spec tabs, tree artwork, dependency arrows, and clickable tooltips). Enforces exact level point budgets (level - 9 total points). Use mode="plan" to keep the player\'s existing synced talents and add ONLY up to (targetLevel - currentLevel) new points, or mode="respec" for a full fresh build totaling (targetLevel - 9) points.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -126,6 +128,10 @@ export const GEMINI_TOOLS = [
             title: { type: 'STRING' },
             split: { type: 'STRING' },
             notes: { type: 'STRING' },
+            targetLevel: {
+              type: 'NUMBER',
+              description: 'Target character level for this build (e.g. 39 means max 30 total points, 60 means max 51 total points). ALWAYS pass this.',
+            },
             mode: {
               type: 'STRING',
               description: '"plan" to build on top of the player\'s current synced talents, or "respec" for a fresh build.',
@@ -144,7 +150,7 @@ export const GEMINI_TOOLS = [
               },
             },
           },
-          required: ['charClass', 'title', 'split', 'notes', 'allocations'],
+          required: ['charClass', 'title', 'targetLevel', 'split', 'notes', 'allocations'],
         },
       },
       {
@@ -186,14 +192,18 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'check_auction_price',
-        description: 'Attach a WoW Forever auction house price lookup card.',
+        description:
+          'Query LIVE WoW: Forever Auction House prices (lowest buyout, market value, median, quantity available) filtered to the player\'s exact region, ruleset, and faction, and attach an interactive AH price card. ALWAYS call this before citing any Auction House prices, Waylaid Crates, mats, or BoE costs (for merchant faction crates, search "Waylaid Crate").',
         parameters: {
           type: 'OBJECT',
           properties: {
-            itemName: { type: 'STRING' },
+            itemName: {
+              type: 'STRING',
+              description: 'Item name or search query (e.g. "Waylaid Crate", "Heavy Leather", "Mageweave Cloth").',
+            },
             summary: { type: 'STRING' },
           },
-          required: ['itemName', 'summary'],
+          required: ['itemName'],
         },
       },
     ],
@@ -327,6 +337,14 @@ export async function executeToolCall(
     ).trim();
     const mode: 'plan' | 'respec' =
       String(args.mode || '').toLowerCase() === 'respec' ? 'respec' : 'plan';
+    const currentLevel =
+      characterProfile?.level || parseInt(currentMemory.level || '0', 10) || 60;
+    const rawTargetLevel = Number(args.targetLevel);
+    const targetLevel =
+      Number.isFinite(rawTargetLevel) && rawTargetLevel >= 10
+        ? Math.min(60, Math.round(rawTargetLevel))
+        : currentLevel;
+
     const rawAllocs: { name: string; rank: number; tree?: string }[] = Array.isArray(args.allocations)
       ? args.allocations
           .filter((a: any) => a && typeof a.name === 'string' && a.name.trim())
@@ -346,20 +364,22 @@ export async function executeToolCall(
 
     let trees = undefined;
     let computedSplit = String(args.split || '0/0/51');
+    let mergedInfo: ReturnType<typeof mergePlannedTalentTrees> | null = null;
     if (baseTrees.length > 0) {
-      const merged = mergePlannedTalentTrees(
+      mergedInfo = mergePlannedTalentTrees(
         baseTrees,
         sameClassAsProfile ? characterProfile?.talentTrees : undefined,
         rawAllocs,
-        mode
+        mode,
+        targetLevel
       );
-      trees = merged.trees;
-      if (merged.split) computedSplit = merged.split;
+      trees = mergedInfo.trees;
+      if (mergedInfo.split) computedSplit = mergedInfo.split;
     }
 
     const talentCard: TalentCardData = {
       charClass,
-      title: String(args.title || 'Recommended WoW: Forever Build'),
+      title: String(args.title || `Lv.${targetLevel} WoW: Forever Build`),
       split: computedSplit,
       notes: String(args.notes || ''),
       url: `https://wowforevertalent.com/${charClass.toLowerCase().replace(/[^a-z]/g, '')}`,
@@ -370,10 +390,19 @@ export async function executeToolCall(
       talentCard,
       toolOutput: {
         displayed: true,
-        computedSplit,
         mode,
-        visualTreeRendered: Boolean(trees && trees.length > 0),
-        matchedAllocations: rawAllocs.length,
+        currentLevel,
+        targetLevel,
+        maxPointsForTargetLevel: maxTalentPointsForLevel(targetLevel),
+        currentSpentPoints: mergedInfo?.currentSpentPoints ?? 0,
+        pointsAdded: mergedInfo?.pointsAdded ?? 0,
+        totalPlannedPoints: mergedInfo?.totalPlannedPoints ?? 0,
+        verifiedFinalSplit: computedSplit,
+        verifiedCurrentTalents: mergedInfo?.verifiedCurrentTalents ?? [],
+        verifiedPlannedAdditions: mergedInfo?.verifiedPlannedAdditions ?? [],
+        clampedOverflow: mergedInfo?.clampedOverflow ?? false,
+        instruction:
+          'Your written reply MUST strictly match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit above. Do not invent other baseline talents or point counts.',
       },
     };
   }
@@ -444,14 +473,52 @@ export async function executeToolCall(
     };
   }
   if (name === 'check_auction_price') {
-    const itemName = String(args.itemName || 'Item');
+    const itemName = String(args.itemName || 'Item').trim();
+    const region = characterProfile?.region || currentMemory.region || 'US';
+    const ruleset = characterProfile?.ruleset || currentMemory.ruleset || 'PvP';
+    const faction = characterProfile?.faction || currentMemory.faction || 'Alliance';
+
+    const ahData = await searchAuctionPrices(itemName, {
+      region,
+      ruleset,
+      faction,
+      limit: 6,
+    });
+
     const auctionCard: AuctionCardData = {
       itemName,
-      summary: String(args.summary || 'Check current WoW Forever AH listings.'),
+      summary:
+        String(args.summary || '').trim() ||
+        (ahData.items.length > 0
+          ? `Live ${ahData.region} ${ahData.ruleset} ${ahData.faction} lowest buyout prices (tap any item for full breakdown).`
+          : `No active listings found for "${itemName}" on ${region} ${ruleset} ${faction}.`),
+      region: ahData.region,
+      ruleset: ahData.ruleset,
+      faction: ahData.faction,
+      items: ahData.items,
       url: `https://bootybaybroker.com/?search=${encodeURIComponent(itemName)}`,
       altUrl: `https://forevergoblin.trade/?search=${encodeURIComponent(itemName)}`,
     };
-    return { auctionCard, toolOutput: { displayed: true } };
+    return {
+      auctionCard,
+      toolOutput: {
+        displayed: true,
+        region: ahData.region,
+        ruleset: ahData.ruleset,
+        faction: ahData.faction,
+        attribution: ahData.attribution,
+        verifiedAuctionItems: ahData.items.map((it) => ({
+          name: it.name,
+          lowestBuyout: it.minBuyoutFormatted,
+          marketValue: it.marketFormatted,
+          median: it.medianFormatted,
+          quantityAvailable: it.quantity,
+          listings: it.auctionsCount,
+        })),
+        instruction:
+          'List ONLY the exact verified item names and exact lowestBuyout prices from verifiedAuctionItems above. Format clickable auction items inline as [[ah:<Exact Item Name>]] (no icon). Never guess prices or wrap "Auction House" in [[item:...]].',
+      },
+    };
   }
   return { toolOutput: { ok: true } };
 }
@@ -481,16 +548,20 @@ CORE RULES:
    - Always call search_classic_db before answering questions about specific Classic quests, quest givers, pickup zones, faction availability, NPCs, or dungeon quest chains.
    - Use ONLY the verified quest givers, pickup zones, and faction filters returned by search_classic_db or prepare_dungeon_guide. Never guess pickup zones or mix up Alliance and Horde quests.
    - If a quest is only available to the opposite faction, exclude it or explicitly note it is unavailable to the player's faction.
-4. INTERACTIVE VISUAL CARDS & PLANNERS (PROACTIVELY ATTACH IN CHAT):
-   - **Talent Planning / Spec Previews (show_talent_build):** Whenever the user asks how to spend remaining talent points, plan a build for a target level, or explore a different spec/PvP build, ALWAYS call show_talent_build with accurate WoW: Forever allocations ([{ name, rank, tree }]).
-     - Use mode="plan" when continuing from the user's current synced talents (keep their existing ranks and add new ones so the UI highlights their existing talents in gold and your additions in cyan +N).
+4. INTERACTIVE VISUAL CARDS, LIVE AH PRICES & PLANNERS (PROACTIVELY ATTACH IN CHAT):
+   - **Talent Planning / Spec Previews (show_talent_build):** Whenever the user asks how to spend remaining talent points, plan a build for a target level, or explore a different spec/PvP build, ALWAYS call show_talent_build with targetLevel and accurate WoW: Forever allocations ([{ name, rank, tree }]).
+     - Talent Point Math (STRICT): Total talent points at level L is ALWAYS (L - 9). For example: Lv.35 = 26 points; Lv.39 = 30 points (only +4 points above Lv.35!); Lv.60 = 51 points.
+     - Use mode="plan" when building on top of the player's current synced talents: NEVER invent or misstate their current talents—copy their EXACT Current Allocated Talents from the Live Armory Snapshot, and add ONLY up to (targetLevel - currentLevel) new points.
      - Use mode="respec" when proposing a fresh build or switching specs (e.g., PvP Feral respec).
+     - After calling show_talent_build, your written reply MUST match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit from toolOutput verbatim!
+   - **Live Auction House Prices & Crates (check_auction_price):** Whenever the user asks about Auction House prices, gold-making mats, or merchant faction rep crates (search "Waylaid Crate"!), ALWAYS call check_auction_price first. List specific verified item names with their exact lowest buyout prices from verifiedAuctionItems for the player's region, ruleset, and faction—never invent price ranges!
    - **BiS & Target-Level Gear Previews (show_gear_loadout):** Whenever the user asks for BiS gear, target-level gear (e.g., Lv.39 twink/leveling set), or profession + dungeon/quest gear loadouts, ALWAYS call show_gear_loadout with recommended items per slot and their exact source (respecting any constraints like no BoE rares/epics). The app overlays your picks onto their interactive Paper-Doll character display.
-   - **Inline Entity Tags (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):**
+   - **Inline Entity Tags (MANDATORY FOR SPELLS, ITEMS, AH ITEMS, AND LOCATIONS):**
      - Spells/Abilities: [[spell:<Spell Name>]] (example: [[spell:Regrowth]], [[spell:Abolish Poison]]). Do NOT include numeric IDs or icon filenames; the app resolves official Classic icons and level-matched highest-rank tooltips automatically.
-     - Items/Consumables/Loot: [[item:<Item Name>]] (example: [[item:Hydrocane]], [[item:Morning Glory Dew]]). Do NOT include numeric IDs, icon filenames, or quality tiers; the app resolves official Classic icons, quality colors, and tooltips automatically.
+     - Items/Consumables/Loot: [[item:<Item Name>]] (example: [[item:Hydrocane]], [[item:Morning Glory Dew]]). Do NOT include numeric IDs, icon filenames, or quality tiers. NEVER wrap generic UI words like "Auction House", "Bank", or "Mailbox" in [[item:...]] or [[spell:...]].
+     - Auction House Price Links (text-only pill, NO icon, opens live AH price preview): [[ah:<Exact Item Name>]] (example: [[ah:Heavy Leather]], [[ah:Waylaid Crate: Journeyman Ore]]).
      - Quest Starters, NPCs, Vendors & Entrances: [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
-     - Never wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
+     - Never wrap [[spell:...]], [[item:...]], [[ah:...]], or [[map:...]] inside backticks or bold asterisks.
 5. DUNGEON GUIDE PROTOCOL (ALWAYS CALL prepare_dungeon_guide WHEN ASKED FOR A DUNGEON GUIDE):
    Include all 7 sections tailored to Character Memory & Live Armory Snapshot (grounded in the verifiedDungeonData returned by prepare_dungeon_guide; call search_classic_db for any additional specific quest you need to verify):
    - **Overview & Entrance Route:** Recommended level range, boss summary, and travel directions from their faction hub with an entrance [[map:...]] pin.

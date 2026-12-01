@@ -32,12 +32,28 @@ export async function fetchClassTalentLayout(charClass: string): Promise<TalentT
   }
 }
 
+export function maxTalentPointsForLevel(level?: number): number {
+  if (!level || !Number.isFinite(level) || level < 10) return 0;
+  return Math.min(51, Math.max(0, Math.floor(level) - 9));
+}
+
 export function mergePlannedTalentTrees(
   baseTrees: TalentTree[],
   currentProfileTrees: TalentTree[] | undefined,
   allocations: { name: string; rank: number; tree?: string }[],
-  mode: 'plan' | 'respec'
-): { trees: TalentTree[]; split: string } {
+  mode: 'plan' | 'respec',
+  targetLevel?: number
+): {
+  trees: TalentTree[];
+  split: string;
+  currentSpentPoints: number;
+  pointsAdded: number;
+  totalPlannedPoints: number;
+  maxPointsForTargetLevel?: number;
+  verifiedCurrentTalents: string[];
+  verifiedPlannedAdditions: string[];
+  clampedOverflow: boolean;
+} {
   const currentMap = new Map<string, number>();
   if (mode === 'plan' && currentProfileTrees) {
     for (const tr of currentProfileTrees) {
@@ -50,21 +66,10 @@ export function mergePlannedTalentTrees(
     }
   }
 
-  const allocMap = new Map<string, number>();
-  for (const a of allocations) {
-    if (!a?.name) continue;
-    const rank = Math.max(0, Number(a.rank || 0));
-    const nk = normTalentKey(a.name);
-    if (a.tree) {
-      allocMap.set(`${normTalentKey(a.tree)}:${nk}`, rank);
-    }
-    allocMap.set(`*:${nk}`, rank);
-  }
-
-  const trees: TalentTree[] = baseTrees.map((tr) => {
-    let currentPts = 0;
-    let plannedPts = 0;
+  // Initialize mutable working state from baseTrees + current synced ranks
+  const workingTrees = baseTrees.map((tr) => {
     const tn = normTalentKey(tr.name);
+    let currentPts = 0;
     const talents = tr.talents.map((node) => {
       const nk = normTalentKey(node.name);
       const maxR = node.maxRank || 5;
@@ -72,17 +77,123 @@ export function mergePlannedTalentTrees(
         mode === 'plan'
           ? Math.min(maxR, currentMap.get(`${tn}:${nk}`) ?? currentMap.get(`*:${nk}`) ?? 0)
           : 0;
-      const hasPlanned = allocMap.has(`${tn}:${nk}`) || allocMap.has(`*:${nk}`);
-      const rawPlanned = hasPlanned
-        ? allocMap.get(`${tn}:${nk}`) ?? allocMap.get(`*:${nk}`) ?? 0
-        : currentRank;
-      const plannedRank =
-        mode === 'plan'
-          ? Math.min(maxR, Math.max(currentRank, rawPlanned))
-          : Math.min(maxR, Math.max(0, rawPlanned));
-
       currentPts += currentRank;
+      return {
+        ...node,
+        rank: currentRank,
+        plannedRank: currentRank,
+      };
+    });
+    return {
+      ...tr,
+      points: currentPts,
+      plannedPoints: currentPts,
+      talents,
+    };
+  });
+
+  const currentSpentPoints = workingTrees.reduce((sum, t) => sum + t.points, 0);
+  const maxPointsForTargetLevel =
+    targetLevel && targetLevel >= 10 ? maxTalentPointsForLevel(targetLevel) : undefined;
+  let budgetRemaining =
+    maxPointsForTargetLevel !== undefined
+      ? Math.max(0, maxPointsForTargetLevel - currentSpentPoints)
+      : 51 - currentSpentPoints;
+  let clampedOverflow = false;
+
+  // Helper to locate a node inside workingTrees
+  const findTarget = (name: string, treeHint?: string) => {
+    const nk = normTalentKey(name);
+    const th = treeHint ? normTalentKey(treeHint) : '';
+    if (th) {
+      const tr = workingTrees.find((t) => normTalentKey(t.name) === th || normTalentKey(t.name).startsWith(th));
+      const found = tr?.talents.find((n) => normTalentKey(n.name) === nk);
+      if (tr && found) return { tr, node: found };
+    }
+    for (const tr of workingTrees) {
+      const found = tr.talents.find((n) => normTalentKey(n.name) === nk);
+      if (found) return { tr, node: found };
+    }
+    return null;
+  };
+
+  // Sort requested allocations so lower rows (tier prerequisites) are applied before deeper rows
+  const resolvedRequests = allocations
+    .filter((a) => a && typeof a.name === 'string' && a.name.trim())
+    .map((a, idx) => {
+      const match = findTarget(a.name, a.tree);
+      return {
+        idx,
+        reqRank: Math.max(0, Math.round(Number(a.rank || 0))),
+        match,
+      };
+    })
+    .filter((r): r is { idx: number; reqRank: number; match: NonNullable<ReturnType<typeof findTarget>> } => Boolean(r.match));
+
+  // Multiple passes ensure prerequisite & tier unlocks resolve cleanly
+  const ordered = [...resolvedRequests].sort(
+    (a, b) => (a.match.node.row || 1) - (b.match.node.row || 1) || a.idx - b.idx
+  );
+
+  for (let pass = 0; pass < 3; pass++) {
+    let progress = false;
+    for (const req of ordered) {
+      const { tr, node } = req.match;
+      const maxR = node.maxRank || 5;
+      const desired = Math.min(maxR, req.reqRank);
+      const currentPlanned = node.plannedRank ?? node.rank;
+      if (desired <= currentPlanned) continue;
+
+      // Tier requirement: row N requires (N - 1) * 5 points already spent in this tree
+      const rowNum = node.row || 1;
+      const reqTreePoints = (rowNum - 1) * 5;
+      if ((tr.plannedPoints ?? 0) < reqTreePoints) continue;
+
+      // Prerequisite node check
+      if (node.prerequisite) {
+        const parent = tr.talents.find((p) => p.nodeKey === node.prerequisite);
+        if (parent && (parent.plannedRank ?? parent.rank) < (parent.maxRank || 1)) {
+          continue;
+        }
+      }
+
+      const needed = desired - currentPlanned;
+      if (budgetRemaining <= 0) {
+        clampedOverflow = true;
+        continue;
+      }
+      const grant = Math.min(needed, budgetRemaining);
+      if (grant < needed) clampedOverflow = true;
+
+      node.plannedRank = currentPlanned + grant;
+      tr.plannedPoints = (tr.plannedPoints ?? 0) + grant;
+      budgetRemaining -= grant;
+      progress = true;
+    }
+    if (!progress) break;
+  }
+
+  // Recompute descriptions and verified summaries
+  const verifiedCurrentTalents: string[] = [];
+  const verifiedPlannedAdditions: string[] = [];
+  let totalPlannedPoints = 0;
+
+  const trees: TalentTree[] = workingTrees.map((tr) => {
+    let plannedPts = 0;
+    const talents = tr.talents.map((node) => {
+      const maxR = node.maxRank || 5;
+      const currentRank = node.rank || 0;
+      const plannedRank = node.plannedRank ?? currentRank;
       plannedPts += plannedRank;
+
+      if (currentRank > 0) {
+        verifiedCurrentTalents.push(`${tr.name}: ${node.name} (${currentRank}/${maxR})`);
+      }
+      if (plannedRank > currentRank) {
+        verifiedPlannedAdditions.push(
+          `${tr.name}: ${node.name} ${currentRank} -> ${plannedRank}/${maxR} (+${plannedRank - currentRank})`
+        );
+      }
 
       const displayRank = Math.max(1, plannedRank || currentRank);
       const rankDesc =
@@ -102,17 +213,26 @@ export function mergePlannedTalentTrees(
         nextRankDescription: nextRankDesc,
       };
     });
-
+    totalPlannedPoints += plannedPts;
     return {
       ...tr,
-      points: currentPts,
       plannedPoints: plannedPts,
       talents,
     };
   });
 
   const split = trees.map((t) => t.plannedPoints ?? t.points).join('/');
-  return { trees, split };
+  return {
+    trees,
+    split,
+    currentSpentPoints,
+    pointsAdded: Math.max(0, totalPlannedPoints - currentSpentPoints),
+    totalPlannedPoints,
+    maxPointsForTargetLevel,
+    verifiedCurrentTalents,
+    verifiedPlannedAdditions,
+    clampedOverflow,
+  };
 }
 
 const ARMORY_PROFILE_CACHE_KEY = 'wow_forever_character_profile_v1';
@@ -287,17 +407,19 @@ export function summarizeProfileForPrompt(profile: CharacterProfile | null): str
   lines.push(`Character: ${header}`);
 
   if (profile.talentSplit) {
+    const spentTotal = profile.talentTrees.reduce((s, t) => s + t.points, 0);
+    const maxNow = maxTalentPointsForLevel(profile.level);
     const trees = profile.talentTrees.map((t) => `${t.name} ${t.points}`).join(' / ');
-    lines.push(`Talents (${profile.talentSplit}): ${trees}`);
-    const spentDetails = profile.talentTrees
-      .flatMap((t) =>
-        t.talents
-          .filter((n) => n.rank > 0)
-          .map((n) => `${n.name} (${n.rank}/${n.maxRank || n.rank})`)
-      );
-    if (spentDetails.length > 0) {
-      lines.push(`Current Allocated Talents: ${spentDetails.join(', ')}`);
-    }
+    lines.push(
+      `Talents (${profile.talentSplit} — ${spentTotal}/${maxNow} points spent at Lv.${profile.level}; total talent points at any level L = L - 9): ${trees}`
+    );
+    const byTree = profile.talentTrees.map((t) => {
+      const spent = t.talents
+        .filter((n) => n.rank > 0)
+        .map((n) => `${n.name} (${n.rank}/${n.maxRank || n.rank})`);
+      return `${t.name} (${t.points}): ${spent.length > 0 ? spent.join(', ') : 'none'}`;
+    });
+    lines.push(`EXACT Current Allocated Talents (DO NOT invent other baseline talents): ${byTree.join(' | ')}`);
   }
 
   if (profile.professions.length > 0) {

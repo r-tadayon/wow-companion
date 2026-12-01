@@ -6,11 +6,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { FOREVER_REGIONS, FOREVER_RULESETS } from './armory';
+import { lookupSingleAuctionItem } from './auction';
 import { VisualGearPaperDoll } from './gearPaperDoll';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
 import { VisualTalentTree } from './talentTree';
 import {
+  AuctionItemPrice,
   CharacterMemory,
   ChatMessage,
   EntityRef,
@@ -32,12 +34,14 @@ export function MessageCards({
   onExpandTalent,
   onExpandGear,
   onSelectEntity,
+  onSelectAuction,
 }: {
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
   onExpandTalent?: (talent: TalentCardData) => void;
   onExpandGear?: (gear: GearLoadoutCardData) => void;
   onSelectEntity?: (entity: EntityRef) => void;
+  onSelectAuction?: (itemName: string) => void;
 }) {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const mapHeight = Math.round(Math.min(480, Math.max(255, Math.min((winWidth - 48) * 0.82, winHeight * 0.36))));
@@ -136,14 +140,64 @@ export function MessageCards({
       )}
       {message.auctionCard && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>AH: {message.auctionCard.itemName}</Text>
-          <Text style={styles.cardSub}>{message.auctionCard.summary}</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>AH: {message.auctionCard.itemName}</Text>
+            {message.auctionCard.region ? (
+              <Text style={styles.badge}>
+                {[message.auctionCard.region, message.auctionCard.ruleset, message.auctionCard.faction]
+                  .filter(Boolean)
+                  .join(' ')}
+              </Text>
+            ) : null}
+          </View>
+          {message.auctionCard.summary ? (
+            <Text style={styles.cardSub}>{message.auctionCard.summary}</Text>
+          ) : null}
+          {message.auctionCard.items && message.auctionCard.items.length > 0 ? (
+            <View>
+              {message.auctionCard.items.slice(0, 6).map((item) => (
+                <Pressable
+                  key={`ah-${item.id}`}
+                  style={styles.ahListRow}
+                  onPress={() => onSelectAuction?.(item.name)}
+                >
+                  <View style={styles.flex}>
+                    <Text
+                      style={[
+                        styles.msgText,
+                        {
+                          fontWeight: '700',
+                          color:
+                            QUALITY_TEXT_COLORS[item.quality.toLowerCase()] || '#f8fafc',
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.name}
+                    </Text>
+                    <Text style={styles.modalSub}>
+                      {item.quantity.toLocaleString()} avail ({item.auctionsCount} listings) • Mkt {item.marketFormatted}
+                    </Text>
+                  </View>
+                  <Text style={styles.ahPriceText}>{item.minBuyoutFormatted}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                style={{ paddingHorizontal: 10, paddingVertical: 6 }}
+                onPress={() => Linking.openURL('https://umbralmarket.com/forever')}
+              >
+                <Text style={[styles.modalSub, { color: '#60a5fa' }]}>
+                  Data by Umbral Market ↗
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           <View style={styles.splitBtnRow}>
             <TouchableOpacity style={[styles.linkBtn, styles.flex]} onPress={() => Linking.openURL(message.auctionCard!.url)}>
-              <Text style={styles.linkBtnText}>BootyBayBroker</Text>
+              <Text style={styles.linkBtnText}>BootyBayBroker ↗</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.linkBtn, styles.flex, styles.leftDivider]} onPress={() => Linking.openURL(message.auctionCard!.altUrl)}>
-              <Text style={styles.linkBtnText}>ForeverGoblin</Text>
+              <Text style={styles.linkBtnText}>ForeverGoblin ↗</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -648,6 +702,154 @@ export function EntityTooltipModal({
             onClose={onClose}
           />
         )}
+      </Pressable>
+    </Modal>
+  );
+}
+
+export function AuctionPreviewModal({
+  itemName,
+  region,
+  ruleset,
+  faction,
+  onClose,
+}: {
+  itemName: string | null;
+  region?: string;
+  ruleset?: string;
+  faction?: string;
+  onClose: () => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [priceData, setPriceData] = useState<AuctionItemPrice | null>(null);
+
+  useEffect(() => {
+    if (!itemName) return;
+    let cancelled = false;
+    setLoading(true);
+    setPriceData(null);
+    lookupSingleAuctionItem(itemName, { region, ruleset, faction })
+      .then((res) => {
+        if (!cancelled) setPriceData(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [itemName, region, ruleset, faction]);
+
+  const titleColor = priceData?.quality
+    ? QUALITY_TEXT_COLORS[priceData.quality.toLowerCase()] || '#fcd34d'
+    : '#fcd34d';
+  const houseLabel = [
+    priceData?.region || (region || 'US').toUpperCase(),
+    priceData?.ruleset || ruleset || 'PvP',
+    priceData?.faction || faction || 'Alliance',
+  ]
+    .filter(Boolean)
+    .join(' • ');
+  const scannedAge = priceData?.scannedAt
+    ? `Updated ${Math.max(1, Math.round((Date.now() - priceData.scannedAt) / 60000))}m ago`
+    : '';
+  const bbbUrl =
+    priceData?.bootyBayUrl ||
+    `https://bootybaybroker.com/?search=${encodeURIComponent(itemName || '')}`;
+
+  return (
+    <Modal visible={itemName !== null} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.tooltipBackdrop} onPress={onClose}>
+        <Pressable style={[styles.tooltipCard, { borderColor: '#d4a946' }]} onPress={() => {}}>
+          {itemName && (
+            <>
+              <View style={{ gap: 2 }}>
+                <TouchableOpacity
+                  onPress={() => priceData?.umbralUrl && Linking.openURL(priceData.umbralUrl)}
+                >
+                  <Text style={[styles.tooltipTitle, { color: titleColor }]}>
+                    {priceData?.name || itemName}
+                  </Text>
+                </TouchableOpacity>
+                <Text style={styles.tooltipMeta}>
+                  WoW: Forever Auction House • {houseLabel}
+                </Text>
+              </View>
+
+              {loading ? (
+                <ActivityIndicator color="#f5b041" style={{ marginVertical: 18 }} />
+              ) : priceData ? (
+                <View style={{ gap: 10 }}>
+                  <View style={styles.statGrid}>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>Lowest Buyout</Text>
+                      <Text style={styles.ahPriceText}>{priceData.minBuyoutFormatted}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>Market Value</Text>
+                      <Text style={styles.statVal}>{priceData.marketFormatted}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>Median</Text>
+                      <Text style={styles.statVal}>{priceData.medianFormatted}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>Available</Text>
+                      <Text style={styles.statVal}>
+                        {priceData.quantity.toLocaleString()} ({priceData.auctionsCount})
+                      </Text>
+                    </View>
+                    {priceData.soldPerDay !== undefined && (
+                      <View style={styles.statBox}>
+                        <Text style={styles.statLabel}>Sold / Day</Text>
+                        <Text style={styles.statVal}>{priceData.soldPerDay}</Text>
+                      </View>
+                    )}
+                    {priceData.avgSaleFormatted && (
+                      <View style={styles.statBox}>
+                        <Text style={styles.statLabel}>Avg Sale</Text>
+                        <Text style={styles.statVal}>{priceData.avgSaleFormatted}</Text>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <TouchableOpacity onPress={() => Linking.openURL('https://umbralmarket.com/forever')}>
+                      <Text style={[styles.modalSub, { color: '#60a5fa' }]}>
+                        Data by Umbral Market ↗
+                      </Text>
+                    </TouchableOpacity>
+                    {scannedAge ? <Text style={styles.modalSub}>{scannedAge}</Text> : null}
+                  </View>
+                </View>
+              ) : (
+                <Text style={styles.tooltipBody}>
+                  No active listings found for &quot;{itemName}&quot; on {houseLabel} right now.
+                </Text>
+              )}
+
+              <View style={styles.tooltipActions}>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
+                  onPress={() => Linking.openURL(bbbUrl)}
+                >
+                  <Text style={styles.editBtn}>BootyBayBroker ↗</Text>
+                </TouchableOpacity>
+                {priceData?.umbralUrl ? (
+                  <TouchableOpacity
+                    style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
+                    onPress={() => Linking.openURL(priceData.umbralUrl)}
+                  >
+                    <Text style={styles.editBtn}>Umbral Market ↗</Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity style={[styles.modalBtn, styles.closeBtn]} onPress={onClose}>
+                  <Text style={styles.closeBtnText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </Pressable>
       </Pressable>
     </Modal>
   );

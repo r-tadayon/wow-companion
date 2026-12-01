@@ -180,9 +180,36 @@ export type GearLoadoutCardData = {
   characterRenderUrl?: string;
 };
 
+export type AuctionItemPrice = {
+  id: number;
+  name: string;
+  quality: string;
+  itemLevel?: number;
+  region: string;
+  ruleset: string;
+  faction: string;
+  minBuyoutCopper?: number;
+  minBuyoutFormatted: string;
+  marketCopper?: number;
+  marketFormatted: string;
+  medianCopper?: number;
+  medianFormatted: string;
+  quantity: number;
+  auctionsCount: number;
+  scannedAt?: number;
+  soldPerDay?: number;
+  avgSaleFormatted?: string;
+  umbralUrl: string;
+  bootyBayUrl: string;
+};
+
 export type AuctionCardData = {
   itemName: string;
   summary: string;
+  region?: string;
+  ruleset?: string;
+  faction?: string;
+  items?: AuctionItemPrice[];
   url: string;
   altUrl: string;
 };
