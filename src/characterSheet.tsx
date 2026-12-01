@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,12 +12,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { EntityTooltipCard } from './components';
+import { getIconUrl } from './markdown';
 import { styles } from './styles';
 import {
   CharacterMemory,
   CharacterProfile,
   EntityRef,
   EquippedItem,
+  ProfessionEntry,
+  TalentNode,
 } from './types';
 
 type SheetTab = 'character' | 'talents' | 'skills' | 'reputation';
@@ -69,6 +72,31 @@ const STANDING_COLORS: Record<string, string> = {
   hostile: '#ef4444',
   hated: '#dc2626',
 };
+
+const PROFESSION_ICON_SLUGS: Record<string, string> = {
+  alchemy: 'trade_alchemy',
+  blacksmithing: 'trade_blacksmithing',
+  cooking: 'inv_misc_food_15',
+  enchanting: 'trade_engraving',
+  engineering: 'trade_engineering',
+  'first aid': 'spell_holy_sealofsacrifice',
+  fishing: 'trade_fishing',
+  herbalism: 'spell_nature_naturetouchgrow',
+  jewelcrafting: 'inv_misc_gem_01',
+  leatherworking: 'inv_misc_armorkit_17',
+  lockpicking: 'spell_nature_moonkey',
+  mining: 'trade_mining',
+  poisons: 'trade_brewpoison',
+  riding: 'spell_nature_swiftness',
+  skinning: 'inv_misc_pelt_wolf_01',
+  tailoring: 'trade_tailoring',
+};
+
+function getProfessionIconUri(prof: ProfessionEntry): string {
+  if (prof.iconUrl) return prof.iconUrl;
+  const slug = PROFESSION_ICON_SLUGS[prof.name.trim().toLowerCase()] || 'inv_misc_questionmark';
+  return getIconUrl(slug);
+}
 
 function formatRelativeAge(ts?: number): string {
   if (!ts) return 'Not synced yet';
@@ -130,7 +158,21 @@ export function CharacterSheetModal({
   onClose: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<SheetTab>('character');
+  const [selectedTreeIdx, setSelectedTreeIdx] = useState<number>(0);
   const [inspectedEntity, setInspectedEntity] = useState<EntityRef | null>(null);
+
+  useEffect(() => {
+    if (!profile?.talentTrees?.length) return;
+    let bestIdx = 0;
+    let bestPts = -1;
+    profile.talentTrees.forEach((tr, i) => {
+      if (tr.points > bestPts) {
+        bestPts = tr.points;
+        bestIdx = i;
+      }
+    });
+    setSelectedTreeIdx(bestIdx);
+  }, [profile]);
 
   const equipMap = new Map<string, EquippedItem>();
   if (profile?.equipment) {
@@ -160,6 +202,18 @@ export function CharacterSheetModal({
     .join(' • ');
 
   const openItemTooltip = (item: EquippedItem) => {
+    const fallbackLines: string[] = [];
+    if (item.itemLevel) fallbackLines.push(`Item Level ${item.itemLevel}`);
+    if (item.slotName) fallbackLines.push(item.slotName);
+    if (item.stats && item.stats.length > 0) fallbackLines.push(...item.stats);
+
+    const officialLines =
+      item.tooltipLines && item.tooltipLines.length > 0
+        ? item.tooltipLines
+        : fallbackLines.length > 0
+          ? fallbackLines
+          : undefined;
+
     setInspectedEntity({
       type: 'item',
       id: String(item.itemId || '0'),
@@ -168,11 +222,40 @@ export function CharacterSheetModal({
       iconUrl: item.iconUrl,
       quality: item.quality,
       enchantments: item.enchantments,
+      tooltipLines: officialLines,
+      metaSubtitle: `WoW: Forever Item (${item.quality || 'item'})`,
+    });
+  };
+
+  const openTalentTooltip = (treeName: string, t: TalentNode) => {
+    const maxR = t.maxRank || t.rank || 1;
+    const lines: string[] = [];
+    if (t.description) {
+      lines.push(t.description);
+    }
+    if (t.nextRankDescription) {
+      lines.push(`Next Rank:`);
+      lines.push(t.nextRankDescription);
+    }
+    setInspectedEntity({
+      type: 'spell',
+      id: String(t.spellId || '0'),
+      name: t.name,
+      icon: t.icon || 'inv_misc_questionmark',
+      tooltipLines: lines.length > 0 ? lines : undefined,
+      metaSubtitle: `Rank ${t.rank}/${maxR} • ${treeName} Talent`,
     });
   };
 
   const primaryProfs = (profile?.professions || []).filter((p) => p.category === 'primary');
   const secondaryProfs = (profile?.professions || []).filter((p) => p.category === 'secondary');
+  const activeTree = profile?.talentTrees?.[selectedTreeIdx] || profile?.talentTrees?.[0];
+  const hasVisualGrid = Boolean(
+    activeTree?.talents?.some((t) => typeof t.row === 'number' && typeof t.col === 'number')
+  );
+  const maxRow = hasVisualGrid
+    ? Math.max(7, ...activeTree!.talents.map((t) => t.row || 1))
+    : 7;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -282,7 +365,7 @@ export function CharacterSheetModal({
                 </View>
 
                 <View style={styles.paperDollCenter}>
-                  <View style={styles.cardHeaderRow}>
+                  <View style={[styles.cardHeaderRow, { gap: 6 }]}>
                     {profile.equippedItemLevel ? (
                       <Text style={styles.badge}>iLvl {profile.equippedItemLevel}</Text>
                     ) : null}
@@ -290,20 +373,20 @@ export function CharacterSheetModal({
                       <Text style={styles.badge}>{profile.talentSplit}</Text>
                     ) : null}
                   </View>
-                  {profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl ? (
-                    <Image
-                      source={{
-                        uri: profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl,
-                      }}
-                      style={styles.paperDollRender}
-                      resizeMode="contain"
-                    />
-                  ) : (
-                    <View style={[styles.centerLoader, { padding: 12 }]}>
+                  <View style={styles.paperDollRenderWrap}>
+                    {profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl ? (
+                      <Image
+                        source={{
+                          uri: profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl,
+                        }}
+                        style={styles.paperDollRender}
+                        resizeMode="contain"
+                      />
+                    ) : (
                       <Text style={styles.subtitle}>Tap any gear slot for tooltips</Text>
-                    </View>
-                  )}
-                  <Text style={styles.modalSub}>Tap any equipped item for live tooltip</Text>
+                    )}
+                  </View>
+                  <Text style={styles.modalSub}>Tap any equipped item for tooltip</Text>
                 </View>
 
                 <View style={styles.paperDollCol}>
@@ -448,58 +531,144 @@ export function CharacterSheetModal({
                     <Text style={styles.badge}>{profile.talentSplit}</Text>
                   ) : null}
                 </View>
-                {displayClass ? (
-                  <TouchableOpacity
-                    style={styles.linkBtn}
-                    onPress={() =>
-                      Linking.openURL(`https://wowforevertalent.com/${displayClass.toLowerCase()}`)
-                    }
-                  >
-                    <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
-                  </TouchableOpacity>
-                ) : null}
+
+                {profile.talentTrees.length > 0 && (
+                  <View style={styles.talentTreeSelector}>
+                    {profile.talentTrees.map((tree, idx) => {
+                      const active = idx === selectedTreeIdx;
+                      return (
+                        <TouchableOpacity
+                          key={tree.name}
+                          style={[styles.talentTreeTab, active && styles.talentTreeTabActive]}
+                          onPress={() => setSelectedTreeIdx(idx)}
+                        >
+                          {tree.icon ? (
+                            <Image
+                              source={{ uri: getIconUrl(tree.icon) }}
+                              style={styles.talentTreeTabIcon}
+                            />
+                          ) : null}
+                          <Text
+                            style={[
+                              styles.talentTreeTabText,
+                              active && styles.talentTreeTabTextActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {tree.name.split(' ')[0]} ({tree.points})
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
               </View>
 
-              {profile.talentTrees.length === 0 ? (
+              {!activeTree ? (
                 <View style={styles.sectionCard}>
                   <Text style={styles.subtitle}>
                     No talent allocations returned yet by Blizzard&apos;s Armory snapshot.
                   </Text>
                 </View>
-              ) : (
-                profile.talentTrees.map((tree) => (
-                  <View key={tree.name} style={styles.sectionCard}>
-                    <View style={styles.cardHeaderRow}>
-                      <Text style={styles.cardTitle}>{tree.name}</Text>
-                      <Text style={styles.badge}>{tree.points} pts</Text>
-                    </View>
-                    {tree.talents.length === 0 ? (
-                      <Text style={styles.modalSub}>No points spent in this tree.</Text>
-                    ) : (
-                      <View style={styles.pillRowWrap}>
-                        {tree.talents.map((t) => (
-                          <Pressable
-                            key={`${tree.name}-${t.id}-${t.name}`}
-                            style={styles.selectChip}
-                            onPress={() =>
-                              setInspectedEntity({
-                                type: 'spell',
-                                id: String(t.spellId || '0'),
-                                name: t.name,
-                                icon: 'inv_misc_questionmark',
-                              })
-                            }
-                          >
-                            <Text style={styles.selectChipText}>
-                              {t.name} ({t.rank})
-                            </Text>
-                          </Pressable>
-                        ))}
-                      </View>
-                    )}
+              ) : hasVisualGrid ? (
+                <View style={styles.talentGridCard}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={styles.cardTitle}>{activeTree.name}</Text>
+                    <Text style={styles.badge}>{activeTree.points} pts</Text>
                   </View>
-                ))
+                  {Array.from({ length: maxRow }, (_, rIdx) => {
+                    const rowNum = rIdx + 1;
+                    return (
+                      <View key={`row-${rowNum}`} style={styles.talentGridRow}>
+                        {[1, 2, 3, 4].map((colNum) => {
+                          const node = activeTree.talents.find(
+                            (t) => t.row === rowNum && t.col === colNum
+                          );
+                          if (!node) {
+                            return <View key={`c-${rowNum}-${colNum}`} style={styles.talentCellSpacer} />;
+                          }
+                          const maxR = node.maxRank || 1;
+                          const isMaxed = node.rank >= maxR && node.rank > 0;
+                          const isPartial = node.rank > 0 && node.rank < maxR;
+                          const borderColor = isMaxed
+                            ? '#f5b041'
+                            : isPartial
+                              ? '#1eff00'
+                              : '#2c3545';
+                          const badgeColor = isMaxed
+                            ? '#f5b041'
+                            : isPartial
+                              ? '#1eff00'
+                              : '#64748b';
+                          return (
+                            <Pressable
+                              key={`node-${rowNum}-${colNum}-${node.name}`}
+                              style={[
+                                styles.talentNodeBtn,
+                                { borderColor, opacity: node.rank > 0 ? 1 : 0.42 },
+                              ]}
+                              onPress={() => openTalentTooltip(activeTree.name, node)}
+                            >
+                              <Image
+                                source={{ uri: getIconUrl(node.icon || 'inv_misc_questionmark') }}
+                                style={styles.talentNodeImg}
+                              />
+                              <View
+                                style={[
+                                  styles.talentRankBadge,
+                                  { borderColor },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.talentRankBadgeText,
+                                    { color: badgeColor },
+                                  ]}
+                                >
+                                  {node.rank}/{maxR}
+                                </Text>
+                              </View>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    );
+                  })}
+                  <Text style={[styles.modalSub, { textAlign: 'center', marginTop: 4 }]}>
+                    Tap any talent icon to inspect its WoW: Forever tooltip
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.sectionCard}>
+                  <Text style={styles.subtitle}>
+                    Tap ↻ Sync above to load the full visual WoW: Forever talent grid.
+                  </Text>
+                  <View style={styles.pillRowWrap}>
+                    {activeTree.talents.map((t) => (
+                      <Pressable
+                        key={`${activeTree.name}-${t.id}-${t.name}`}
+                        style={styles.selectChip}
+                        onPress={() => openTalentTooltip(activeTree.name, t)}
+                      >
+                        <Text style={styles.selectChipText}>
+                          {t.name} ({t.rank})
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
               )}
+
+              {displayClass ? (
+                <TouchableOpacity
+                  style={styles.linkBtn}
+                  onPress={() =>
+                    Linking.openURL(`https://wowforevertalent.com/${displayClass.toLowerCase()}`)
+                  }
+                >
+                  <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
+                </TouchableOpacity>
+              ) : null}
             </>
           )}
 
@@ -515,23 +684,32 @@ export function CharacterSheetModal({
                       100,
                       Math.round((prof.skillPoints / Math.max(1, prof.maxSkillPoints)) * 100)
                     );
+                    const showTier =
+                      prof.tierName &&
+                      prof.tierName.trim().toLowerCase() !== prof.name.trim().toLowerCase();
                     return (
-                      <View key={prof.name} style={{ gap: 4 }}>
-                        <View style={styles.cardHeaderRow}>
-                          <Text style={styles.msgText}>
-                            {prof.name}
-                            {prof.tierName ? ` (${prof.tierName})` : ''}
-                          </Text>
-                          <Text style={styles.badge}>
-                            {prof.skillPoints} / {prof.maxSkillPoints}
-                          </Text>
+                      <View key={prof.name} style={styles.profRow}>
+                        <Image
+                          source={{ uri: getProfessionIconUri(prof) }}
+                          style={styles.profIcon}
+                        />
+                        <View style={[styles.flex, { gap: 4 }]}>
+                          <View style={[styles.cardHeaderRow, { paddingHorizontal: 0, paddingTop: 0 }]}>
+                            <Text style={styles.msgText}>
+                              {prof.name}
+                              {showTier ? ` (${prof.tierName})` : ''}
+                            </Text>
+                            <Text style={styles.badge}>
+                              {prof.skillPoints} / {prof.maxSkillPoints}
+                            </Text>
+                          </View>
+                          <View style={styles.barTrack}>
+                            <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: '#3b82f6' }]} />
+                          </View>
+                          {prof.recipeCount ? (
+                            <Text style={styles.modalSub}>{prof.recipeCount} known recipes</Text>
+                          ) : null}
                         </View>
-                        <View style={styles.barTrack}>
-                          <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: '#3b82f6' }]} />
-                        </View>
-                        {prof.recipeCount ? (
-                          <Text style={styles.modalSub}>{prof.recipeCount} known recipes</Text>
-                        ) : null}
                       </View>
                     );
                   })
@@ -549,15 +727,21 @@ export function CharacterSheetModal({
                       Math.round((prof.skillPoints / Math.max(1, prof.maxSkillPoints)) * 100)
                     );
                     return (
-                      <View key={prof.name} style={{ gap: 4 }}>
-                        <View style={styles.cardHeaderRow}>
-                          <Text style={styles.msgText}>{prof.name}</Text>
-                          <Text style={styles.badge}>
-                            {prof.skillPoints} / {prof.maxSkillPoints}
-                          </Text>
-                        </View>
-                        <View style={styles.barTrack}>
-                          <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: '#f5b041' }]} />
+                      <View key={prof.name} style={styles.profRow}>
+                        <Image
+                          source={{ uri: getProfessionIconUri(prof) }}
+                          style={styles.profIcon}
+                        />
+                        <View style={[styles.flex, { gap: 4 }]}>
+                          <View style={[styles.cardHeaderRow, { paddingHorizontal: 0, paddingTop: 0 }]}>
+                            <Text style={styles.msgText}>{prof.name}</Text>
+                            <Text style={styles.badge}>
+                              {prof.skillPoints} / {prof.maxSkillPoints}
+                            </Text>
+                          </View>
+                          <View style={styles.barTrack}>
+                            <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: '#f5b041' }]} />
+                          </View>
                         </View>
                       </View>
                     );
@@ -581,7 +765,7 @@ export function CharacterSheetModal({
                       : 100;
                   return (
                     <View key={`${rep.id}-${rep.name}`} style={{ gap: 4, marginBottom: 4 }}>
-                      <View style={styles.cardHeaderRow}>
+                      <View style={[styles.cardHeaderRow, { paddingHorizontal: 0, paddingTop: 0 }]}>
                         <Text style={[styles.msgText, styles.flex]} numberOfLines={1}>
                           {rep.name}
                         </Text>

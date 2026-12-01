@@ -95,6 +95,10 @@ function normalizeSlug(input: string): string {
     .replace(/^-|-$/g, '');
 }
 
+function normKey(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
 function readStatNumber(val: any): number | undefined {
   if (typeof val === 'number' && Number.isFinite(val)) return Math.round(val);
   if (val && typeof val === 'object') {
@@ -148,81 +152,367 @@ function parseStats(stats: any) {
   };
 }
 
-function parseTalents(specs: any): {
+function extractItemTooltipLines(item: any): string[] {
+  const lines: string[] = [];
+
+  const ilvl = Number(item?.level?.value ?? item?.level ?? 0);
+  if (ilvl > 0) {
+    lines.push(item?.level?.display_string || `Item Level ${ilvl}`);
+  }
+  if (item?.binding?.name) {
+    lines.push(String(item.binding.name));
+  }
+  if (item?.unique_equipped) {
+    lines.push(String(item.unique_equipped));
+  }
+
+  const invType = String(item?.inventory_type?.name || item?.slot?.name || '').trim();
+  const subClass = String(item?.item_subclass?.name || '').trim();
+  if (invType && subClass && subClass.toLowerCase() !== invType.toLowerCase() && subClass.toLowerCase() !== 'miscellaneous') {
+    lines.push(`${invType}  •  ${subClass}`);
+  } else if (invType) {
+    lines.push(invType);
+  }
+
+  if (item?.weapon) {
+    const dmg = item.weapon?.damage?.display_string;
+    const spd = item.weapon?.attack_speed?.display_string;
+    const dps = item.weapon?.dps?.display_string;
+    if (dmg && spd) lines.push(`${dmg}   ${spd}`);
+    else if (dmg) lines.push(String(dmg));
+    if (dps) lines.push(String(dps));
+  }
+
+  if (item?.armor?.display?.display_string) {
+    lines.push(String(item.armor.display.display_string));
+  } else if (typeof item?.armor?.value === 'number' && item.armor.value > 0) {
+    lines.push(`${item.armor.value} Armor`);
+  }
+
+  if (Array.isArray(item?.stats)) {
+    for (const st of item.stats) {
+      const s = String(st?.display?.display_string || '').trim();
+      if (s) lines.push(s);
+    }
+  }
+
+  if (Array.isArray(item?.resistances)) {
+    for (const res of item.resistances) {
+      const s = String(res?.display?.display_string || '').trim();
+      if (s) lines.push(s);
+    }
+  }
+
+  if (item?.durability?.display_string) {
+    lines.push(String(item.durability.display_string));
+  }
+
+  if (item?.requirements?.playable_classes?.display_string) {
+    lines.push(String(item.requirements.playable_classes.display_string));
+  }
+  if (item?.requirements?.level?.display_string) {
+    lines.push(String(item.requirements.level.display_string));
+  }
+
+  if (Array.isArray(item?.spells)) {
+    for (const sp of item.spells) {
+      const desc = String(sp?.description || '').trim();
+      if (desc) lines.push(desc);
+    }
+  }
+
+  if (item?.set?.display_string) {
+    lines.push(String(item.set.display_string));
+    if (Array.isArray(item.set.effects)) {
+      for (const eff of item.set.effects) {
+        const s = String(eff?.display_string || '').trim();
+        if (s) lines.push(s);
+      }
+    }
+  }
+
+  if (typeof item?.description === 'string' && item.description.trim()) {
+    lines.push(`"${item.description.trim()}"`);
+  }
+
+  return lines;
+}
+
+function unwrapAstroProp(v: any): any {
+  if (!Array.isArray(v)) return v;
+  if (v[0] === 0) {
+    if (v[1] && typeof v[1] === 'object' && !Array.isArray(v[1])) {
+      const out: Record<string, any> = {};
+      for (const [k, val] of Object.entries(v[1])) {
+        out[k] = unwrapAstroProp(val);
+      }
+      return out;
+    }
+    return v[1];
+  }
+  if (v[0] === 1 && Array.isArray(v[1])) {
+    return v[1].map(unwrapAstroProp);
+  }
+  return v[1];
+}
+
+type ForeverTreeTemplate = {
+  name: string;
+  icon: string;
+  talents: {
+    id: string;
+    name: string;
+    row: number;
+    col: number;
+    maxRank: number;
+    icon: string;
+    ranks: { rank: number; text: string }[];
+  }[];
+};
+
+async function fetchForeverClassTalentLayout(
+  charClass: string,
+  ctx: ExecutionContext
+): Promise<ForeverTreeTemplate[] | null> {
+  const slug = charClass.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (!slug) return null;
+
+  const cacheUrl = `https://wowforevertalent.com/__edge_cache/layout/${slug}`;
+  const cacheReq = new Request(cacheUrl, { method: 'GET' });
+  const edgeCache = caches.default;
+
+  try {
+    const cached = await edgeCache.match(cacheReq);
+    if (cached) {
+      return (await cached.json()) as ForeverTreeTemplate[];
+    }
+  } catch {}
+
+  try {
+    const res = await fetch(`https://wowforevertalent.com/${slug}`, {
+      headers: { 'User-Agent': 'WowForeverCompanion/1.0' },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const m = html.match(/props="([^"]*gameClass[^"]*trees[^"]*)"/);
+    if (!m) return null;
+
+    const decoded = m[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+    const unwrapped = unwrapAstroProp([0, JSON.parse(decoded)]);
+    const rawTrees: any[] = unwrapped?.viewClass?.trees || unwrapped?.gameClass?.trees || [];
+    if (!Array.isArray(rawTrees) || rawTrees.length === 0) return null;
+
+    const trees: ForeverTreeTemplate[] = rawTrees.map((tr) => ({
+      name: String(tr?.name || 'Tree'),
+      icon: String(tr?.icon || 'inv_misc_questionmark').toLowerCase(),
+      talents: Array.isArray(tr?.talents)
+        ? tr.talents.map((t: any) => ({
+            id: String(t?.id || ''),
+            name: String(t?.name || ''),
+            row: Number(t?.row || 1),
+            col: Number(t?.col || 1),
+            maxRank: Number(t?.maxRank || 1),
+            icon: String(t?.icon || 'inv_misc_questionmark').toLowerCase(),
+            ranks: Array.isArray(t?.ranks)
+              ? t.ranks.map((r: any) => ({
+                  rank: Number(r?.rank || 1),
+                  text: String(r?.text || ''),
+                }))
+              : [],
+          }))
+        : [],
+    }));
+
+    const cacheResp = new Response(JSON.stringify(trees), {
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+    ctx.waitUntil(edgeCache.put(cacheReq, cacheResp));
+    return trees;
+  } catch {
+    return null;
+  }
+}
+
+function parseTalents(specs: any, layoutTrees: ForeverTreeTemplate[] | null): {
   inferredSpec?: string;
   talentSplit?: string;
   talentTrees: {
     name: string;
+    icon?: string;
     points: number;
-    talents: { id: number; name: string; rank: number; spellId?: number; description?: string }[];
+    talents: {
+      id: number;
+      name: string;
+      rank: number;
+      maxRank?: number;
+      row?: number;
+      col?: number;
+      icon?: string;
+      spellId?: number;
+      description?: string;
+      nextRankDescription?: string;
+    }[];
   }[];
 } {
-  if (!specs || typeof specs !== 'object') return { talentTrees: [] };
+  const allocatedByTreeAndName = new Map<
+    string,
+    { id: number; name: string; rank: number; spellId?: number; description?: string }
+  >();
+  const rawTreesList: {
+    name: string;
+    points: number;
+    talents: { id: number; name: string; rank: number; spellId?: number; description?: string }[];
+  }[] = [];
 
-  const groups: any[] = Array.isArray(specs.specialization_groups) ? specs.specialization_groups : [];
-  const activeGroup = groups.find((g) => g?.is_active) || groups[0];
-  const rawTrees: any[] = Array.isArray(activeGroup?.specializations)
-    ? activeGroup.specializations
-    : Array.isArray(specs.specializations)
-      ? specs.specializations
-      : [];
+  if (specs && typeof specs === 'object') {
+    const groups: any[] = Array.isArray(specs.specialization_groups) ? specs.specialization_groups : [];
+    const activeGroup = groups.find((g) => g?.is_active) || groups[0];
+    const rawTrees: any[] = Array.isArray(activeGroup?.specializations)
+      ? activeGroup.specializations
+      : Array.isArray(specs.specializations)
+        ? specs.specializations
+        : [];
 
-  const talentTrees = rawTrees.map((tree) => {
-    const rawTalents: any[] = Array.isArray(tree?.talents) ? tree.talents : [];
-    const talents = rawTalents
-      .map((t) => {
-        const rank = Number(t?.talent_rank ?? t?.rank ?? 1) || 1;
-        const spellTooltip = t?.spell_tooltip;
-        const spellName =
-          spellTooltip?.spell?.name || t?.talent?.name || t?.name || `Talent #${t?.talent?.id || 0}`;
+    for (const tree of rawTrees) {
+      const treeName = String(tree?.specialization_name || tree?.specialization?.name || tree?.name || 'Tree');
+      const rawTalents: any[] = Array.isArray(tree?.talents) ? tree.talents : [];
+      const talents = rawTalents
+        .map((t) => {
+          const rank = Number(t?.talent_rank ?? t?.rank ?? 1) || 1;
+          const spellTooltip = t?.spell_tooltip;
+          const spellName =
+            spellTooltip?.spell?.name || t?.talent?.name || t?.name || `Talent #${t?.talent?.id || 0}`;
+          const item = {
+            id: Number(t?.talent?.id || t?.id || 0),
+            name: String(spellName),
+            rank,
+            spellId: typeof spellTooltip?.spell?.id === 'number' ? spellTooltip.spell.id : undefined,
+            description: typeof spellTooltip?.description === 'string' ? spellTooltip.description : undefined,
+          };
+          allocatedByTreeAndName.set(`${normKey(treeName)}:${normKey(item.name)}`, item);
+          allocatedByTreeAndName.set(`*:${normKey(item.name)}`, item);
+          return item;
+        })
+        .filter((t) => t.rank > 0);
+
+      const points =
+        typeof tree?.spent_points === 'number'
+          ? tree.spent_points
+          : talents.reduce((sum, t) => sum + t.rank, 0);
+
+      rawTreesList.push({ name: treeName, points, talents });
+    }
+  }
+
+  let talentTrees: {
+    name: string;
+    icon?: string;
+    points: number;
+    talents: {
+      id: number;
+      name: string;
+      rank: number;
+      maxRank?: number;
+      row?: number;
+      col?: number;
+      icon?: string;
+      spellId?: number;
+      description?: string;
+      nextRankDescription?: string;
+    }[];
+  }[];
+
+  if (layoutTrees && layoutTrees.length > 0) {
+    talentTrees = layoutTrees.map((tplTree) => {
+      let spentSum = 0;
+      const nodes = tplTree.talents.map((tplNode, idx) => {
+        const alloc =
+          allocatedByTreeAndName.get(`${normKey(tplTree.name)}:${normKey(tplNode.name)}`) ||
+          allocatedByTreeAndName.get(`*:${normKey(tplNode.name)}`);
+        const rank = alloc ? alloc.rank : 0;
+        spentSum += rank;
+
+        const currentRankText =
+          alloc?.description ||
+          tplNode.ranks.find((r) => r.rank === Math.max(1, rank))?.text ||
+          tplNode.ranks[0]?.text;
+        const nextRankText =
+          rank > 0 && rank < tplNode.maxRank
+            ? tplNode.ranks.find((r) => r.rank === rank + 1)?.text
+            : undefined;
+
         return {
-          id: Number(t?.talent?.id || t?.id || 0),
-          name: String(spellName),
+          id: alloc?.id || idx + 1,
+          name: tplNode.name,
           rank,
-          spellId: typeof spellTooltip?.spell?.id === 'number' ? spellTooltip.spell.id : undefined,
-          description: typeof spellTooltip?.description === 'string' ? spellTooltip.description : undefined,
+          maxRank: tplNode.maxRank,
+          row: tplNode.row,
+          col: tplNode.col,
+          icon: tplNode.icon,
+          spellId: alloc?.spellId,
+          description: currentRankText,
+          nextRankDescription: nextRankText,
         };
-      })
-      .filter((t) => t.rank > 0);
+      });
 
-    const points =
-      typeof tree?.spent_points === 'number'
-        ? tree.spent_points
-        : talents.reduce((sum, t) => sum + t.rank, 0);
-
-    return {
-      name: String(tree?.specialization_name || tree?.specialization?.name || tree?.name || 'Tree'),
-      points,
-      talents,
-    };
-  });
+      return {
+        name: tplTree.name,
+        icon: tplTree.icon,
+        points: spentSum,
+        talents: nodes,
+      };
+    });
+  } else {
+    talentTrees = rawTreesList;
+  }
 
   const nonZeroTrees = talentTrees.filter((t) => t.points > 0);
   const topTree = [...nonZeroTrees].sort((a, b) => b.points - a.points)[0];
-  const inferredSpec =
-    specs?.active_specialization?.name || topTree?.name || undefined;
+  const inferredSpec = specs?.active_specialization?.name || topTree?.name || undefined;
   const talentSplit =
     talentTrees.length > 0 ? talentTrees.map((t) => t.points).join('/') : undefined;
 
   return { inferredSpec, talentSplit, talentTrees };
 }
 
-function parseProfessions(profData: any) {
-  if (!profData || typeof profData !== 'object') return [];
-  const list: {
-    name: string;
-    category: 'primary' | 'secondary';
-    skillPoints: number;
-    maxSkillPoints: number;
-    tierName?: string;
-    recipeCount?: number;
-  }[] = [];
+async function resolveProfessionIconUrl(
+  region: string,
+  professionId: number,
+  token: string
+): Promise<string | undefined> {
+  if (!professionId) return undefined;
+  const url = `https://${region}.api.blizzard.com/data/wow/media/profession/${professionId}?namespace=static-forever-${region}`;
+  const res = await fetchBnetJson(url, token);
+  const assets: any[] = Array.isArray(res.data?.assets) ? res.data.assets : [];
+  const icon = assets.find((a) => a?.key === 'icon')?.value;
+  return typeof icon === 'string' ? icon : undefined;
+}
 
-  const collect = (arr: any[], category: 'primary' | 'secondary') => {
-    if (!Array.isArray(arr)) return;
-    for (const entry of arr) {
+async function parseProfessions(profData: any, region: string, token: string) {
+  if (!profData || typeof profData !== 'object') return [];
+  const rawList: { entry: any; category: 'primary' | 'secondary' }[] = [];
+
+  if (Array.isArray(profData.primaries)) {
+    for (const entry of profData.primaries) rawList.push({ entry, category: 'primary' });
+  }
+  if (Array.isArray(profData.secondaries)) {
+    for (const entry of profData.secondaries) rawList.push({ entry, category: 'secondary' });
+  }
+
+  const resolved = await Promise.all(
+    rawList.map(async ({ entry, category }) => {
       const name = String(entry?.profession?.name || entry?.name || '').trim();
-      if (!name) continue;
+      if (!name) return null;
+      const profId = Number(entry?.profession?.id || entry?.id || 0);
+      const iconUrl = await resolveProfessionIconUrl(region, profId, token);
 
       const tiers: any[] = Array.isArray(entry?.tiers) ? entry.tiers : [];
       const bestTier = tiers.length > 0 ? tiers[tiers.length - 1] : null;
@@ -233,21 +523,29 @@ function parseProfessions(profData: any) {
         : Array.isArray(entry?.known_recipes)
           ? entry.known_recipes.length
           : undefined;
+      const rawTier =
+        typeof bestTier?.tier?.name === 'string'
+          ? bestTier.tier.name
+          : typeof bestTier?.title === 'string'
+            ? bestTier.title
+            : undefined;
+      const tierName =
+        rawTier && rawTier.trim().toLowerCase() !== name.toLowerCase() ? rawTier.trim() : undefined;
 
-      list.push({
+      return {
+        id: profId || undefined,
         name,
         category,
         skillPoints,
         maxSkillPoints,
-        tierName: typeof bestTier?.tier?.name === 'string' ? bestTier.tier.name : bestTier?.title || undefined,
+        tierName,
         recipeCount,
-      });
-    }
-  };
+        iconUrl,
+      };
+    })
+  );
 
-  collect(profData.primaries, 'primary');
-  collect(profData.secondaries, 'secondary');
-  return list;
+  return resolved.filter(Boolean);
 }
 
 function parseReputations(repData: any) {
@@ -291,6 +589,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'wow-forever-armory-proxy',
+        version: 2,
         usage: '/character?region=us&name=Firstname+Surname',
       });
     }
@@ -325,7 +624,7 @@ export default {
 
     const forceRefresh = url.searchParams.get('refresh') === '1';
     const cacheTtl = Math.max(60, Number(env.CACHE_TTL_SECONDS || 600));
-    const cacheKeyUrl = new URL(url.origin + `/character?region=${region}&slug=${slug}`);
+    const cacheKeyUrl = new URL(url.origin + `/character/v2?region=${region}&slug=${slug}`);
     const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
     const edgeCache = caches.default;
 
@@ -356,20 +655,22 @@ export default {
       }
 
       const summary = summaryRes.data;
+      const charClassName = String(summary?.character_class?.name || '').trim();
 
-      const [mediaRes, equipRes, statsRes, specsRes, profRes, repRes] = await Promise.all([
+      const [mediaRes, equipRes, statsRes, specsRes, profRes, repRes, classLayout] = await Promise.all([
         fetchBnetJson(`${base}/character-media${qs}`, token),
         fetchBnetJson(`${base}/equipment${qs}`, token),
         fetchBnetJson(`${base}/statistics${qs}`, token),
         fetchBnetJson(`${base}/specializations${qs}`, token),
         fetchBnetJson(`${base}/professions${qs}`, token),
         fetchBnetJson(`${base}/reputations${qs}`, token),
+        fetchForeverClassTalentLayout(charClassName, ctx),
       ]);
 
       const media = parseMedia(mediaRes.data);
       const stats = parseStats(statsRes.data);
-      const { inferredSpec, talentSplit, talentTrees } = parseTalents(specsRes.data);
-      const professions = parseProfessions(profRes.data);
+      const { inferredSpec, talentSplit, talentTrees } = parseTalents(specsRes.data, classLayout);
+      const professions = await parseProfessions(profRes.data, region, token);
       const reputations = parseReputations(repRes.data);
 
       const rawEquipped: any[] = Array.isArray(equipRes.data?.equipped_items)
@@ -390,6 +691,7 @@ export default {
                 .map((s: any) => String(s?.display?.display_string || '').trim())
                 .filter(Boolean)
             : [];
+          const tooltipLines = extractItemTooltipLines(item);
 
           return {
             slotType: String(item?.slot?.type || '').toUpperCase(),
@@ -401,6 +703,7 @@ export default {
             iconUrl,
             enchantments,
             stats: itemStats,
+            tooltipLines,
           };
         })
       );
@@ -418,7 +721,7 @@ export default {
         ruleset: String(summary?.ruleset?.name || url.searchParams.get('ruleset') || '').trim(),
         faction: String(summary?.faction?.name || '').trim(),
         race: String(summary?.race?.name || '').trim(),
-        charClass: String(summary?.character_class?.name || '').trim(),
+        charClass: charClassName,
         spec: String(summary?.active_spec?.name || inferredSpec || '').trim(),
         talentSplit,
         level: Number(summary?.level || 0),

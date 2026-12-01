@@ -394,8 +394,15 @@ export function EntityTooltipCard({
 
   useEffect(() => {
     setActiveEntity(entity);
-    setRankLabel(undefined);
+    setRankLabel(entity.metaSubtitle);
     let cancelled = false;
+
+    if (entity.tooltipLines && entity.tooltipLines.length > 0) {
+      setLoading(false);
+      setBody(entity.tooltipLines.join('\n'));
+      return;
+    }
+
     setLoading(true);
     setBody('');
 
@@ -483,11 +490,14 @@ export function EntityTooltipCard({
   const titleColor = activeEntity.quality
     ? QUALITY_TEXT_COLORS[activeEntity.quality.toLowerCase()] || '#f5b041'
     : '#60a5fa';
-  const hasNumericId = Boolean(activeEntity.id && activeEntity.id !== '0');
-  const dbUrl = hasNumericId
+  const numericId = Number(activeEntity.id);
+  const hasNumericId = Boolean(activeEntity.id && activeEntity.id !== '0' && Number.isFinite(numericId));
+  const isClassicEraId = hasNumericId && numericId > 0 && numericId < 100000;
+  const dbUrl = isClassicEraId
     ? `https://www.wowhead.com/classic/${activeEntity.type}=${activeEntity.id}`
     : `https://www.wowhead.com/classic/search?q=${encodeURIComponent(activeEntity.name)}`;
   const iconUri = activeEntity.iconUrl || getIconUrl(activeEntity.icon);
+  const bodyLines = body.split('\n').filter((l) => l.trim().length > 0);
 
   return (
     <Pressable style={[styles.tooltipCard, { borderColor: titleColor }]} onPress={() => {}}>
@@ -499,9 +509,10 @@ export function EntityTooltipCard({
         <View style={styles.flex}>
           <Text style={[styles.tooltipTitle, { color: titleColor }]}>{activeEntity.name}</Text>
           <Text style={styles.tooltipMeta}>
-            {activeEntity.type === 'spell'
-              ? rankLabel || 'Classic Spell / Ability'
-              : `Classic Item (${activeEntity.quality || 'item'})`}
+            {rankLabel ||
+              (activeEntity.type === 'spell'
+                ? 'WoW: Forever Spell / Talent'
+                : `WoW: Forever Item (${activeEntity.quality || 'item'})`)}
             {hasNumericId ? ` • ID ${activeEntity.id}` : ''}
           </Text>
         </View>
@@ -519,7 +530,24 @@ export function EntityTooltipCard({
         <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />
       ) : (
         <ScrollView style={{ maxHeight: 280 }}>
-          <Text style={styles.tooltipBody}>{body}</Text>
+          <View style={{ gap: 3 }}>
+            {bodyLines.map((line, idx) => {
+              const isGreen = /^(equip:|use:|chance on hit:|set:|\(\d+\) set:)/i.test(line.trim());
+              const isGold = /^".*"$/.test(line.trim()) || /^next rank:/i.test(line.trim());
+              return (
+                <Text
+                  key={`tl-${idx}`}
+                  style={[
+                    styles.tooltipBody,
+                    isGreen ? { color: '#1eff00' } : undefined,
+                    isGold ? { color: '#f5b041', marginTop: 4 } : undefined,
+                  ]}
+                >
+                  {line}
+                </Text>
+              );
+            })}
+          </View>
         </ScrollView>
       )}
       <View style={styles.tooltipActions}>

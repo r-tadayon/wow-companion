@@ -33,6 +33,7 @@ export type EquippedItem = {
   iconUrl?: string;
   enchantments?: string[];
   stats?: string[];
+  tooltipLines?: string[];
 };
 
 export type CharacterStats = {
@@ -58,23 +59,31 @@ export type TalentNode = {
   id: number;
   name: string;
   rank: number;
+  maxRank?: number;
+  row?: number;
+  col?: number;
+  icon?: string;
   spellId?: number;
   description?: string;
+  nextRankDescription?: string;
 };
 
 export type TalentTree = {
   name: string;
+  icon?: string;
   points: number;
   talents: TalentNode[];
 };
 
 export type ProfessionEntry = {
+  id?: number;
   name: string;
   category: 'primary' | 'secondary';
   skillPoints: number;
   maxSkillPoints: number;
   tierName?: string;
   recipeCount?: number;
+  iconUrl?: string;
 };
 
 export type ReputationEntry = {
@@ -129,6 +138,8 @@ export type EntityRef = {
   iconUrl?: string;
   quality?: string;
   enchantments?: string[];
+  tooltipLines?: string[];
+  metaSubtitle?: string;
 };
 
 export type MapCardData = {
