@@ -128,7 +128,11 @@ export function EntityPill({
       style={[styles.entityPill, qColor ? { borderColor: qColor } : undefined]}
       onPress={() => onSelect?.(resolved)}
     >
-      <Image source={{ uri: getIconUrl(resolved.icon) }} style={styles.entityIcon} />
+      <Image
+        key={resolved.icon}
+        source={{ uri: getIconUrl(resolved.icon) }}
+        style={styles.entityIcon}
+      />
       <Text style={[styles.entityText, qColor ? { color: qColor } : undefined]}>
         {resolved.name}
       </Text>

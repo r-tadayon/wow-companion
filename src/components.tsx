@@ -8,7 +8,7 @@ import { WebView } from 'react-native-webview';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
 import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
-import { normalizeQualityName, resolveClassicEntity } from './wowdb';
+import { CLASSIC_DB_USER_AGENT, normalizeQualityName, resolveClassicEntity } from './wowdb';
 
 export function MessageCards({
   message,
@@ -298,7 +298,9 @@ export function EntityTooltipModal({
         }
 
         if (target.id && target.id !== '0') {
-          const res = await fetch(`https://nether.wowhead.com/classic/tooltip/${target.type}/${target.id}`);
+          const res = await fetch(`https://nether.wowhead.com/classic/tooltip/${target.type}/${target.id}`, {
+            headers: { 'User-Agent': CLASSIC_DB_USER_AGENT, Accept: 'application/json' },
+          });
           const data = await res.json();
           if (cancelled) return;
           const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : cachedBody;

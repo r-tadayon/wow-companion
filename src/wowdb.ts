@@ -74,6 +74,7 @@ export type ClassicDbSearchResult = {
 const ENTITY_STORAGE_KEY = 'wow_classic_entity_cache_v1';
 const MAX_STORED_ENTITIES = 400;
 const FETCH_TIMEOUT_MS = 6500;
+export const CLASSIC_DB_USER_AGENT = 'WowForeverCompanion/1.0';
 
 const QUALITY_COLORS: Record<number, string> = {
   0: '#9d9d9d',
@@ -332,7 +333,15 @@ async function hydrateEntityCache(): Promise<void> {
       const parsed = JSON.parse(raw) as Record<string, ResolvedClassicEntity>;
       if (parsed && typeof parsed === 'object') {
         for (const [key, value] of Object.entries(parsed)) {
-          if (value && value.id && value.name && value.icon && !RESOLVED_ENTITY_MEM.has(key)) {
+          if (
+            value &&
+            value.id &&
+            value.id !== '0' &&
+            value.name &&
+            value.icon &&
+            value.icon !== 'inv_misc_questionmark' &&
+            !RESOLVED_ENTITY_MEM.has(key)
+          ) {
             RESOLVED_ENTITY_MEM.set(key, value);
           }
         }
@@ -360,6 +369,9 @@ function schedulePersistEntityCache(): void {
 }
 
 function saveEntityToCache(entity: ResolvedClassicEntity, aliasName?: string): void {
+  if (!entity.id || entity.id === '0' || !entity.icon || entity.icon === 'inv_misc_questionmark') {
+    return;
+  }
   const stamped: ResolvedClassicEntity = { ...entity, cachedAt: Date.now() };
   RESOLVED_ENTITY_MEM.set(entityCacheKey(entity.type, entity.name), stamped);
   if (aliasName) {
@@ -379,17 +391,19 @@ async function fetchWithTimeout(
   url: string,
   timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     return await fetch(url, {
-      signal: controller.signal,
+      ...(controller ? { signal: controller.signal } : {}),
       headers: {
+        'User-Agent': CLASSIC_DB_USER_AGENT,
         Accept: 'application/json, text/html;q=0.9, */*;q=0.8',
       },
     });
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
