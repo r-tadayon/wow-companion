@@ -8,6 +8,7 @@ import { WebView } from 'react-native-webview';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
 import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
+import { normalizeQualityName, resolveClassicEntity } from './wowdb';
 
 export function MessageCards({
   message,
@@ -233,6 +234,7 @@ export function SettingsModal({
 }
 
 const QUALITY_TEXT_COLORS: Record<string, string> = {
+  poor: '#9d9d9d',
   common: '#ffffff',
   uncommon: '#1eff00',
   rare: '#3b82f6',
@@ -263,48 +265,104 @@ export function EntityTooltipModal({
   entity: EntityRef | null;
   onClose: () => void;
 }) {
+  const [activeEntity, setActiveEntity] = useState<EntityRef | null>(entity);
   const [loading, setLoading] = useState(false);
   const [body, setBody] = useState('');
 
   useEffect(() => {
+    setActiveEntity(entity);
     if (!entity) return;
     let cancelled = false;
     setLoading(true);
     setBody('');
-    fetch(`https://nether.wowhead.com/classic/tooltip/${entity.type}/${entity.id}`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (cancelled) return;
-        const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : '';
-        setBody(cleaned || `${entity.name} (Classic ID: ${entity.id})`);
-      })
-      .catch(() => {
-        if (!cancelled) setBody(`${entity.name} (Classic ID: ${entity.id})`);
-      })
-      .finally(() => {
+
+    (async () => {
+      try {
+        let target: EntityRef = entity;
+        let cachedBody = '';
+
+        if (!target.id || target.id === '0') {
+          const resolved = await resolveClassicEntity(target.type, target.name);
+          if (cancelled) return;
+          if (resolved) {
+            target = {
+              type: resolved.type,
+              id: resolved.id,
+              name: resolved.name,
+              icon: resolved.icon,
+              quality: resolved.quality,
+            };
+            cachedBody = resolved.tooltip || '';
+            setActiveEntity(target);
+          }
+        }
+
+        if (target.id && target.id !== '0') {
+          const res = await fetch(`https://nether.wowhead.com/classic/tooltip/${target.type}/${target.id}`);
+          const data = await res.json();
+          if (cancelled) return;
+          const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : cachedBody;
+          if (data?.icon || data?.quality !== undefined) {
+            setActiveEntity((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    icon: data?.icon ? String(data.icon).toLowerCase() : prev.icon,
+                    quality:
+                      prev.type === 'item' && data?.quality !== undefined
+                        ? normalizeQualityName(data.quality)
+                        : prev.quality,
+                  }
+                : prev
+            );
+          }
+          setBody(cleaned || `${target.name} (Classic ID: ${target.id})`);
+        } else {
+          setBody(cachedBody || `${target.name} (Live Classic DB tooltip unavailable offline)`);
+        }
+      } catch {
+        if (!cancelled) {
+          setBody(
+            entity.id && entity.id !== '0'
+              ? `${entity.name} (Classic ID: ${entity.id})`
+              : `${entity.name} (Live Classic DB tooltip unavailable offline)`
+          );
+        }
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
+
     return () => { cancelled = true; };
   }, [entity]);
-  const titleColor = entity?.quality
-    ? QUALITY_TEXT_COLORS[entity.quality.toLowerCase()] || '#f5b041'
+
+  const shown = activeEntity || entity;
+  const titleColor = shown?.quality
+    ? QUALITY_TEXT_COLORS[shown.quality.toLowerCase()] || '#f5b041'
     : '#60a5fa';
+  const hasNumericId = Boolean(shown?.id && shown.id !== '0');
+  const dbUrl = shown
+    ? hasNumericId
+      ? `https://www.wowhead.com/classic/${shown.type}=${shown.id}`
+      : `https://www.wowhead.com/classic/search?q=${encodeURIComponent(shown.name)}`
+    : '';
 
   return (
-    <Modal visible={entity !== null} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={shown !== null} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.tooltipBackdrop} onPress={onClose}>
         <Pressable style={[styles.tooltipCard, { borderColor: titleColor }]} onPress={() => {}}>
-          {entity && (
+          {shown && (
             <>
               <View style={styles.tooltipHeader}>
                 <Image
-                  source={{ uri: getIconUrl(entity.icon) }}
+                  source={{ uri: getIconUrl(shown.icon) }}
                   style={[styles.tooltipIconLarge, { borderColor: titleColor }]}
                 />
                 <View style={styles.flex}>
-                  <Text style={[styles.tooltipTitle, { color: titleColor }]}>{entity.name}</Text>
+                  <Text style={[styles.tooltipTitle, { color: titleColor }]}>{shown.name}</Text>
                   <Text style={styles.tooltipMeta}>
-                    {entity.type === 'spell' ? 'Classic Spell / Ability' : `Classic Item (${entity.quality || 'item'})`} • ID {entity.id}
+                    {shown.type === 'spell' ? 'Classic Spell / Ability' : `Classic Item (${shown.quality || 'item'})`}
+                    {hasNumericId ? ` • ID ${shown.id}` : ''}
                   </Text>
                 </View>
               </View>
@@ -318,7 +376,7 @@ export function EntityTooltipModal({
               <View style={styles.tooltipActions}>
                 <TouchableOpacity
                   style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
-                  onPress={() => Linking.openURL(`https://www.wowhead.com/classic/${entity.type}=${entity.id}`)}
+                  onPress={() => Linking.openURL(dbUrl)}
                 >
                   <Text style={styles.editBtn}>Open Classic DB ↗</Text>
                 </TouchableOpacity>

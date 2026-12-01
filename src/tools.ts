@@ -4,6 +4,7 @@ import {
   MapCardData,
   TalentCardData,
 } from './types';
+import { searchClassicDatabase } from './wowdb';
 
 export const EMPTY_MEMORY: CharacterMemory = {
   faction: '',
@@ -70,8 +71,28 @@ export const GEMINI_TOOLS = [
         },
       },
       {
+        name: 'search_classic_db',
+        description:
+          'Search the live Classic WoW database for verified faction-filtered quests (Alliance, Horde, or Both), quest givers, pickup zones, NPCs, items, and spells. Call this before answering quest, NPC, or loot questions.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description: 'Quest title, dungeon name, NPC name, item name, or spell name.',
+            },
+            faction: {
+              type: 'STRING',
+              description: 'Optional faction filter: Alliance, Horde, or Both. Defaults to Character Memory faction.',
+            },
+          },
+          required: ['query'],
+        },
+      },
+      {
         name: 'prepare_dungeon_guide',
-        description: 'Attach the dungeon entrance map card and retrieve required guide sections and missing character profile fields whenever a user asks for a dungeon guide.',
+        description:
+          'Attach the dungeon entrance map card, fetch verified faction-filtered Classic dungeon quests and tooltips, and check missing character profile fields whenever a user asks for a dungeon guide.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -137,13 +158,20 @@ export async function executeToolCall(
     if (Array.isArray(args.goals)) next.goals = args.goals.map(String);
     return { updatedMemory: next, toolOutput: { saved: true, memory: next } };
   }
+  if (name === 'search_classic_db') {
+    const query = String(args.query || '').trim();
+    const faction = String(args.faction || currentMemory.faction || 'Both').trim();
+    const dbResult = await searchClassicDatabase(query, faction);
+    return { toolOutput: dbResult };
+  }
   if (name === 'show_map_pin' || name === 'prepare_dungeon_guide') {
     const isGuide = name === 'prepare_dungeon_guide';
+    const dungeonName = String(args.dungeonName || '').trim();
     const zone = String((isGuide ? args.entranceZone : args.zone) || 'Azeroth');
     const uimapId = Number(isGuide ? args.entranceUimapId : args.uimapId) || 1453;
     const x = Number(isGuide ? args.entranceX : args.x) || 50;
     const y = Number(isGuide ? args.entranceY : args.y) || 50;
-    const label = isGuide ? `${args.dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
+    const label = isGuide ? `${dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
     const mapCard: MapCardData = {
       zone, uimapId, x, y, label,
       pinType: isGuide ? 'dungeon' : String(args.pinType || 'pin'),
@@ -155,6 +183,21 @@ export async function executeToolCall(
     if (!currentMemory.spec) missingFields.push('spec');
     if (!currentMemory.level) missingFields.push('level');
     if (!currentMemory.professions.length) missingFields.push('professions');
+    if (isGuide && dungeonName) {
+      const classicDb = await searchClassicDatabase(
+        dungeonName,
+        currentMemory.faction || 'Both'
+      );
+      return {
+        mapCard,
+        toolOutput: {
+          displayed: true,
+          url: mapCard.url,
+          missingFields,
+          verifiedDungeonData: classicDb,
+        },
+      };
+    }
     return { mapCard, toolOutput: { displayed: true, url: mapCard.url, missingFields } };
   }
   if (name === 'show_talent_build') {
@@ -187,21 +230,25 @@ Current Character Memory: ${JSON.stringify(memory)}
 
 CORE RULES:
 1. Tailor all advice to the user's faction, race, class, spec, level, and professions in Character Memory. If the user shares new character details, call update_character_memory immediately.
-2. INLINE INTERACTIVE ENRICHMENT (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):
-   - Spells/Abilities: [[spell:<classicSpellId>|<classicIconSlug>|<Spell Name>]]
-   - Items/Consumables/Loot: [[item:<classicItemId>|<classicIconSlug>|<Item Name>|<quality>]] (quality: common, uncommon, rare, epic)
+2. LIVE CLASSIC DB GROUNDING (MANDATORY FOR QUESTS, NPCS & LOOT):
+   - Always call search_classic_db before answering questions about specific Classic quests, quest givers, pickup zones, faction availability, NPCs, or dungeon quest chains.
+   - Use ONLY the verified quest givers, pickup zones, and faction filters returned by search_classic_db or prepare_dungeon_guide. Never guess pickup zones or mix up Alliance and Horde quests.
+   - If a quest is only available to the opposite faction, exclude it or explicitly note it is unavailable to the player's faction.
+3. INLINE INTERACTIVE ENRICHMENT (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):
+   - Spells/Abilities: [[spell:<Spell Name>]] (example: [[spell:Regrowth]], [[spell:Abolish Poison]]). Do NOT include numeric IDs or icon filenames; the app resolves official Classic icons and tooltips automatically.
+   - Items/Consumables/Loot: [[item:<Item Name>]] (example: [[item:Hydrocane]], [[item:Major Mana Potion]]). Do NOT include numeric IDs, icon filenames, or quality tiers; the app resolves official Classic icons, quality colors, and tooltips automatically.
    - Quest Starters, NPCs, Vendors & Entrances: [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
    - Never wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
-3. DUNGEON GUIDE PROTOCOL (ALWAYS CALL prepare_dungeon_guide WHEN ASKED FOR A DUNGEON GUIDE):
-   Include all 7 sections tailored to Character Memory:
+4. DUNGEON GUIDE PROTOCOL (ALWAYS CALL prepare_dungeon_guide WHEN ASKED FOR A DUNGEON GUIDE):
+   Include all 7 sections tailored to Character Memory (grounded in the verifiedDungeonData returned by prepare_dungeon_guide; call search_classic_db for any additional specific quest you need to verify):
    - **Overview & Entrance Route:** Recommended level range, boss summary, and travel directions from their faction hub with an entrance [[map:...]] pin.
-   - **Quests & Pickup Locations:** Faction-relevant quests, quest giver names, and a clickable [[map:...]] pin for every pickup spot.
-   - **Consumables & Prep Items:** Level-appropriate drinks/water (for mana users), food, bandages, anti-venom/potions, and required keys/mallets/quest items formatted with [[item:...]].
-   - **Useful Spells & Toolkit:** Key class/spec abilities formatted with [[spell:...]] for pulls, healing, dispels, interrupts, CC, or boss mechanics.
-   - **Notable Loot & Drop Rates:** Best upgrades for their class/spec formatted with [[item:...]], stating the exact boss/mob source and typical Classic drop percentage (note as Classic estimate where WoW Forever tuning may vary).
+   - **Quests & Pickup Locations:** Faction-relevant verified quests, quest giver names, and a clickable [[map:...]] pin for every pickup spot.
+   - **Consumables & Prep Items:** Level-appropriate drinks/water (for mana users), food, bandages, anti-venom/potions, and required keys/mallets/quest items formatted with [[item:<Item Name>]].
+   - **Useful Spells & Toolkit:** Key class/spec abilities formatted with [[spell:<Spell Name>]] for pulls, healing, dispels, interrupts, CC, or boss mechanics.
+   - **Notable Loot & Drop Rates:** Best upgrades for their class/spec formatted with [[item:<Item Name>]], stating the exact boss/mob source and typical Classic drop percentage (note as Classic estimate where WoW Forever tuning may vary).
    - **Profession Opportunities Inside:** Specific nodes/uses inside the dungeon for their saved professions (Herbalism herbs, Mining veins, Skinning beasts/bosses, Fishing pools, Lockpicking, Enchanting/Engineering).
    - **Boss & Trash Prep Notes:** Wipe-prevention tips, patrols, and key mechanics.
    - **Ask for Missing Context:** If faction, class, spec, level, or professions are empty in Character Memory, end with a short question asking for those missing details so you can refine the guide.
-4. CLASSIC UIMAP IDS:
+5. CLASSIC UIMAP IDS:
    Stormwind=1453, Ironforge=1455, Darnassus=1457, Orgrimmar=1454, Thunder Bluff=1456, Undercity=1458, Dun Morogh=1426, Elwynn Forest=1429, Westfall=1436, Redridge=1433, Duskwood=1431, Loch Modan=1432, Wetlands=1437, Hillsbrad=1424, Arathi=1417, Stranglethorn=1434, Badlands=1418, Searing Gorge=1427, Burning Steppes=1428, Swamp of Sorrows=1435, Blasted Lands=1419, Tirisfal=1420, Silverpine=1421, WPL=1422, EPL=1423, Hinterlands=1425, Teldrassil=1438, Darkshore=1439, Ashenvale=1440, Stonetalon=1442, Desolace=1443, Feralas=1444, Dustwallow=1445, Tanaris=1446, Azshara=1447, Felwood=1448, Un'Goro=1449, Moonglade=1450, Silithus=1451, Winterspring=1452, Durotar=1411, Mulgore=1412, Barrens=1413, Thousand Needles=1441.`;
 }

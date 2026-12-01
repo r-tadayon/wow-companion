@@ -1,3 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { EntityRef } from './types';
+
 export type ResolvedTooltip = {
   kind: 'spell' | 'item';
   name: string;
@@ -8,6 +11,70 @@ export type ResolvedTooltip = {
   bodyLines: string[];
 };
 
+export type ResolvedClassicEntity = EntityRef & {
+  tooltip?: string;
+  cachedAt?: number;
+};
+
+export type ClassicQuestEntry = {
+  id: number;
+  name: string;
+  side: 'Alliance' | 'Horde' | 'Both';
+  level?: number;
+  reqLevel?: number;
+  zone?: string;
+  startNpc?: string;
+  startZone?: string;
+  startCoords?: string;
+  endNpc?: string;
+  tooltipSummary?: string;
+  url: string;
+};
+
+export type ClassicNpcEntry = {
+  id: number;
+  name: string;
+  zone?: string;
+  coords?: string;
+  level?: string;
+  tooltipSummary?: string;
+  url: string;
+};
+
+export type ClassicItemEntry = {
+  id: number;
+  name: string;
+  icon: string;
+  quality: string;
+  level?: number;
+  tooltipSummary?: string;
+  url: string;
+};
+
+export type ClassicSpellEntry = {
+  id: number;
+  name: string;
+  icon: string;
+  tooltipSummary?: string;
+  url: string;
+};
+
+export type ClassicDbSearchResult = {
+  query: string;
+  factionFilter: 'Alliance' | 'Horde' | 'Both';
+  matchedZone?: string;
+  quests: ClassicQuestEntry[];
+  npcs: ClassicNpcEntry[];
+  items: ClassicItemEntry[];
+  spells: ClassicSpellEntry[];
+  source: string;
+  note?: string;
+};
+
+const ENTITY_STORAGE_KEY = 'wow_classic_entity_cache_v1';
+const MAX_STORED_ENTITIES = 400;
+const FETCH_TIMEOUT_MS = 6500;
+
 const QUALITY_COLORS: Record<number, string> = {
   0: '#9d9d9d',
   1: '#ffffff',
@@ -15,6 +82,91 @@ const QUALITY_COLORS: Record<number, string> = {
   3: '#0070dd',
   4: '#a335ee',
   5: '#ff8000',
+};
+
+export const QUALITY_NAMES: Record<number, string> = {
+  0: 'poor',
+  1: 'common',
+  2: 'uncommon',
+  3: 'rare',
+  4: 'epic',
+  5: 'legendary',
+};
+
+// Classic WoW zone & dungeon category IDs used in Wowhead Classic Listview and map data
+const CLASSIC_ZONE_NAMES: Record<number, string> = {
+  1: 'Dun Morogh',
+  3: 'Badlands',
+  4: 'Blasted Lands',
+  8: 'Swamp of Sorrows',
+  10: 'Duskwood',
+  11: 'Wetlands',
+  12: 'Elwynn Forest',
+  14: 'Durotar',
+  15: 'Dustwallow Marsh',
+  16: 'Azshara',
+  17: 'The Barrens',
+  28: 'Western Plaguelands',
+  33: 'Stranglethorn Vale',
+  36: 'Alterac Mountains',
+  38: 'Loch Modan',
+  40: 'Westfall',
+  41: 'Deadwind Pass',
+  44: 'Redridge Mountains',
+  45: 'Arathi Highlands',
+  46: 'Burning Steppes',
+  47: 'The Hinterlands',
+  51: 'Searing Gorge',
+  85: 'Tirisfal Glades',
+  130: 'Silverpine Forest',
+  139: 'Eastern Plaguelands',
+  141: 'Teldrassil',
+  148: 'Darkshore',
+  209: 'Shadowfang Keep',
+  215: 'Mulgore',
+  267: 'Hillsbrad Foothills',
+  331: 'Ashenvale',
+  357: 'Feralas',
+  361: 'Felwood',
+  400: 'Thousand Needles',
+  405: 'Desolace',
+  406: 'Stonetalon Mountains',
+  440: 'Tanaris',
+  490: "Un'Goro Crater",
+  491: 'Razorfen Kraul',
+  493: 'Moonglade',
+  618: 'Winterspring',
+  717: 'The Stockade',
+  718: 'Wailing Caverns',
+  719: 'Blackfathom Deeps',
+  721: 'Gnomeregan',
+  722: 'Razorfen Downs',
+  796: 'Scarlet Monastery',
+  1176: "Zul'Farrak",
+  1337: 'Uldaman',
+  1377: 'Silithus',
+  1477: "The Temple of Atal'Hakkar",
+  1497: 'Undercity',
+  1519: 'Stormwind City',
+  1537: 'Ironforge',
+  1581: 'The Deadmines',
+  1583: 'Blackrock Spire',
+  1584: 'Blackrock Depths',
+  1637: 'Orgrimmar',
+  1638: 'Thunder Bluff',
+  1657: 'Darnassus',
+  1977: "Zul'Gurub",
+  2017: 'Stratholme',
+  2057: 'Scholomance',
+  2100: 'Maraudon',
+  2159: "Onyxia's Lair",
+  2437: 'Ragefire Chasm',
+  2557: 'Dire Maul',
+  2677: 'Blackwing Lair',
+  2717: 'Molten Core',
+  3428: "Ahn'Qiraj",
+  3429: "Ruins of Ahn'Qiraj",
+  3456: 'Naxxramas',
 };
 
 // Required character level per spell rank (index 0 = Rank 1)
@@ -91,21 +243,802 @@ export function resolveSpellRank(
   };
 }
 
-const ENTITY_CACHE = new Map<string, Promise<ResolvedTooltip>>();
+const TOOLTIP_CACHE = new Map<string, Promise<ResolvedTooltip>>();
+const RESOLVED_ENTITY_MEM = new Map<string, ResolvedClassicEntity>();
+const RESOLVED_ENTITY_INFLIGHT = new Map<string, Promise<ResolvedClassicEntity | null>>();
+let storageHydrationPromise: Promise<void> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
-function parseWowheadHtml(html: string): string[] {
+function entityCacheKey(type: 'spell' | 'item', name: string): string {
+  const clean = name.replace(/\s*\(rank\s*\d+\)/i, '').trim().toLowerCase();
+  return `${type}:${clean}`;
+}
+
+function cleanIconSlug(icon?: string | null): string {
+  const cleaned = String(icon || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
+  return cleaned || 'inv_misc_questionmark';
+}
+
+export function normalizeQualityName(quality?: number | string | null): string {
+  if (typeof quality === 'number' && QUALITY_NAMES[quality]) {
+    return QUALITY_NAMES[quality];
+  }
+  if (typeof quality === 'string') {
+    const trimmed = quality.trim().toLowerCase();
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && trimmed !== '' && QUALITY_NAMES[num]) {
+      return QUALITY_NAMES[num];
+    }
+    if (['poor', 'common', 'uncommon', 'rare', 'epic', 'legendary'].includes(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'common';
+}
+
+function normalizeFactionFilter(faction?: string): 'Alliance' | 'Horde' | 'Both' {
+  const f = (faction || '').trim().toLowerCase();
+  if (f === 'alliance') return 'Alliance';
+  if (f === 'horde') return 'Horde';
+  return 'Both';
+}
+
+function sideNumberToLabel(side?: number): 'Alliance' | 'Horde' | 'Both' {
+  if (side === 1) return 'Alliance';
+  if (side === 2) return 'Horde';
+  return 'Both';
+}
+
+function matchesFactionFilter(
+  side: 'Alliance' | 'Horde' | 'Both',
+  filter: 'Alliance' | 'Horde' | 'Both'
+): boolean {
+  if (filter === 'Both' || side === 'Both') return true;
+  return side === filter;
+}
+
+function resolveZoneName(zoneId?: number | null): string | undefined {
+  if (typeof zoneId !== 'number' || !Number.isFinite(zoneId)) return undefined;
+  return CLASSIC_ZONE_NAMES[zoneId];
+}
+
+function isSeasonalVariant(entry: any): boolean {
+  const sub = String(entry?.subtitle || '').toLowerCase();
+  return sub.includes('season of discovery') || sub.includes('season of mastery');
+}
+
+function extractFirstCoords(mapObj: any): string | undefined {
+  const coordsObj = mapObj?.coords;
+  if (!coordsObj || typeof coordsObj !== 'object') return undefined;
+  for (const list of Object.values(coordsObj)) {
+    if (Array.isArray(list) && list.length > 0 && Array.isArray(list[0]) && list[0].length >= 2) {
+      const [x, y] = list[0];
+      if (typeof x === 'number' && typeof y === 'number') {
+        return `${x}, ${y}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+async function hydrateEntityCache(): Promise<void> {
+  if (storageHydrationPromise) return storageHydrationPromise;
+  storageHydrationPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(ENTITY_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, ResolvedClassicEntity>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [key, value] of Object.entries(parsed)) {
+          if (value && value.id && value.name && value.icon && !RESOLVED_ENTITY_MEM.has(key)) {
+            RESOLVED_ENTITY_MEM.set(key, value);
+          }
+        }
+      }
+    } catch {}
+  })();
+  return storageHydrationPromise;
+}
+
+function schedulePersistEntityCache(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(async () => {
+    persistTimer = null;
+    try {
+      const entries = Array.from(RESOLVED_ENTITY_MEM.entries())
+        .sort((a, b) => (b[1].cachedAt || 0) - (a[1].cachedAt || 0))
+        .slice(0, MAX_STORED_ENTITIES);
+      const serialized: Record<string, ResolvedClassicEntity> = {};
+      for (const [k, v] of entries) {
+        serialized[k] = v;
+      }
+      await AsyncStorage.setItem(ENTITY_STORAGE_KEY, JSON.stringify(serialized));
+    } catch {}
+  }, 400);
+}
+
+function saveEntityToCache(entity: ResolvedClassicEntity, aliasName?: string): void {
+  const stamped: ResolvedClassicEntity = { ...entity, cachedAt: Date.now() };
+  RESOLVED_ENTITY_MEM.set(entityCacheKey(entity.type, entity.name), stamped);
+  if (aliasName) {
+    RESOLVED_ENTITY_MEM.set(entityCacheKey(entity.type, aliasName), stamped);
+  }
+  schedulePersistEntityCache();
+}
+
+export function getCachedClassicEntity(
+  type: 'spell' | 'item',
+  name: string
+): ResolvedClassicEntity | null {
+  return RESOLVED_ENTITY_MEM.get(entityCacheKey(type, name)) || null;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json, text/html;q=0.9, */*;q=0.8',
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchJsonSafe(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<any | null> {
+  try {
+    const res = await fetchWithTimeout(url, timeoutMs);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTextSafe(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string | null> {
+  try {
+    const res = await fetchWithTimeout(url, timeoutMs);
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
+export function parseWowheadHtml(html: string): string[] {
   return html
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/tr>/gi, '\n')
+    .replace(/<\/(tr|div|p|li|h\d)>/gi, '\n')
     .replace(/<\/td>/gi, '  ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
+    .replace(/&#0?39;/g, "'")
     .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
+}
+
+async function fetchSuggestions(query: string): Promise<any[]> {
+  const encoded = encodeURIComponent(query);
+  const endpoints = [
+    `https://www.wowhead.com/classic/search/suggestions-template?q=${encoded}`,
+    `https://nether.wowhead.com/classic/search/suggestions-template?q=${encoded}`,
+  ];
+  for (const url of endpoints) {
+    const data = await fetchJsonSafe(url);
+    if (Array.isArray(data?.results) && data.results.length > 0) {
+      return data.results;
+    }
+  }
+  return [];
+}
+
+function extractJsonArrayFromIndex(source: string, openBracketIndex: number): any[] | null {
+  if (source[openBracketIndex] !== '[') return null;
+  let depth = 0;
+  let inString = false;
+  let quoteChar = '';
+  let escaped = false;
+
+  for (let i = openBracketIndex; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quoteChar) {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      quoteChar = ch;
+    } else if (ch === '[') {
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+      if (depth === 0) {
+        const rawArray = source.slice(openBracketIndex, i + 1);
+        try {
+          const parsed = JSON.parse(rawArray);
+          return Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractPageDataScript(html: string, guid: string): any[] | null {
+  const marker = `id="data.${guid}">`;
+  const idx = html.indexOf(marker);
+  if (idx === -1) return null;
+  const start = idx + marker.length;
+  const end = html.indexOf('</script>', start);
+  if (end === -1) return null;
+  try {
+    const parsed = JSON.parse(html.slice(start, end));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractListviewsFromHtml(html: string): {
+  quests: any[];
+  npcs: any[];
+  items: any[];
+  spells: any[];
+} {
+  const out = {
+    quests: [] as any[],
+    npcs: [] as any[],
+    items: [] as any[],
+    spells: [] as any[],
+  };
+
+  let cursor = 0;
+  while (cursor < html.length) {
+    const lvIdx = html.indexOf('new Listview(', cursor);
+    if (lvIdx === -1) break;
+    cursor = lvIdx + 13;
+
+    const headerSlice = html.slice(lvIdx, Math.min(html.length, lvIdx + 700));
+    const idMatch = headerSlice.match(/\bid\s*:\s*['"]([a-z0-9_-]+)['"]/i);
+    const tplMatch = headerSlice.match(/\btemplate\s*:\s*['"]([a-z0-9_-]+)['"]/i);
+    const idKey = (idMatch?.[1] || '').toLowerCase();
+    const tplKey = (tplMatch?.[1] || '').toLowerCase();
+
+    const target =
+      idKey === 'quests' || tplKey === 'quest'
+        ? 'quests'
+        : idKey === 'npcs' || tplKey === 'npc'
+          ? 'npcs'
+          : idKey === 'items' || idKey === 'drops' || tplKey === 'item'
+            ? 'items'
+            : idKey === 'spells' || tplKey === 'spell'
+              ? 'spells'
+              : null;
+
+    if (!target || out[target].length > 0) continue;
+
+    const dataSlice = html.slice(lvIdx, Math.min(html.length, lvIdx + 2500));
+
+    // Format A: data: WH.getPageData("wowhead-guid...")
+    const pageDataMatch = /data\s*:\s*WH\.getPageData\(\s*['"]([^'"]+)['"]\s*\)/i.exec(dataSlice);
+    if (pageDataMatch) {
+      const rows = extractPageDataScript(html, pageDataMatch[1]);
+      if (rows && rows.length > 0) {
+        out[target] = rows;
+        continue;
+      }
+    }
+
+    // Format B: inline data: [...]
+    const inlineMatch = /data\s*:\s*\[/i.exec(dataSlice);
+    if (inlineMatch) {
+      const bracketIdx = lvIdx + inlineMatch.index + inlineMatch[0].length - 1;
+      const rows = extractJsonArrayFromIndex(html, bracketIdx);
+      if (rows && rows.length > 0) {
+        out[target] = rows;
+      }
+    }
+  }
+
+  return out;
+}
+
+type QuestQuickFacts = {
+  side?: 'Alliance' | 'Horde' | 'Both';
+  level?: number;
+  reqLevel?: number;
+  startNpc?: string;
+  startNpcId?: number;
+  endNpc?: string;
+  zone?: string;
+};
+
+function parseQuestPageQuickFacts(html: string): QuestQuickFacts {
+  const facts: QuestQuickFacts = {};
+
+  const sideMatch = html.match(/Side:\s*(?:\[icon[^\]]*\])?\s*(Alliance|Horde|Both)/i);
+  if (sideMatch) {
+    const s = sideMatch[1].toLowerCase();
+    facts.side = s === 'alliance' ? 'Alliance' : s === 'horde' ? 'Horde' : 'Both';
+  }
+
+  const levelMatch = html.match(/Level:\s*(\d+)/i);
+  if (levelMatch) facts.level = Number(levelMatch[1]);
+
+  const reqMatch = html.match(/Requires\s+level\s*(\d+)/i);
+  if (reqMatch) facts.reqLevel = Number(reqMatch[1]);
+
+  // Wowhead Quick Facts uses escaped BBCode URLs: Start: [url=\/classic\/npc=3446\/mebok-mizzyrix]Mebok Mizzyrix[\/url]
+  const startBbMatch = html.match(
+    /Start:\s*(?:\[[^\]]+\]\s*)*\[url=[^\]]*\\?\/(?:classic\\?\/)?(npc|object|item)=(\d+)[^\]]*\]([^[\]]+)\[\\?\/url\]/i
+  );
+  if (startBbMatch) {
+    facts.startNpc = startBbMatch[3].trim();
+    if (startBbMatch[1].toLowerCase() === 'npc') {
+      facts.startNpcId = Number(startBbMatch[2]);
+    }
+  } else {
+    const startHtmlMatch = html.match(
+      /Start:[\s\S]{0,200}?href=["'][^"']*\/(?:classic\/)?(npc|object|item)=(\d+)[^"']*["'][^>]*>([^<]+)</i
+    );
+    if (startHtmlMatch) {
+      facts.startNpc = startHtmlMatch[3].trim();
+      if (startHtmlMatch[1].toLowerCase() === 'npc') {
+        facts.startNpcId = Number(startHtmlMatch[2]);
+      }
+    }
+  }
+
+  const endBbMatch = html.match(
+    /End:\s*(?:\[[^\]]+\]\s*)*\[url=[^\]]*\\?\/(?:classic\\?\/)?(?:npc|object)=(\d+)[^\]]*\]([^[\]]+)\[\\?\/url\]/i
+  );
+  if (endBbMatch) {
+    facts.endNpc = endBbMatch[2].trim();
+  } else {
+    const endHtmlMatch = html.match(
+      /End:[\s\S]{0,200}?href=["'][^"']*\/(?:classic\/)?(?:npc|object)=\d+[^"']*["'][^>]*>([^<]+)</i
+    );
+    if (endHtmlMatch) {
+      facts.endNpc = endHtmlMatch[1].trim();
+    }
+  }
+
+  const zoneFromPage =
+    html.match(/WH\.Gatherer\.addData\(7,\s*\d+,\s*\{"\d+":\{"name_enus":"([^"]+)"/i)?.[1] ||
+    html.match(/"zone":\s*"([^"]+)"/i)?.[1];
+  if (zoneFromPage) {
+    facts.zone = zoneFromPage.trim();
+  }
+
+  return facts;
+}
+
+async function fetchTooltipPayload(
+  type: 'spell' | 'item' | 'quest' | 'npc',
+  id: string | number
+): Promise<{
+  name?: string;
+  icon?: string;
+  quality?: number;
+  tooltipLines: string[];
+  mapZoneId?: number;
+  mapCoords?: string;
+} | null> {
+  const data = await fetchJsonSafe(`https://nether.wowhead.com/classic/tooltip/${type}/${id}`);
+  if (!data || typeof data !== 'object') return null;
+  const tooltipLines = data.tooltip ? parseWowheadHtml(String(data.tooltip)) : [];
+  return {
+    name: typeof data.name === 'string' ? data.name : undefined,
+    icon: typeof data.icon === 'string' ? data.icon : undefined,
+    quality: typeof data.quality === 'number' ? data.quality : undefined,
+    tooltipLines,
+    mapZoneId: typeof data.map?.zone === 'number' ? data.map.zone : undefined,
+    mapCoords: extractFirstCoords(data.map),
+  };
+}
+
+function pickBestCandidate(
+  candidates: any[],
+  cleanName: string,
+  type: 'spell' | 'item'
+): any | null {
+  if (candidates.length === 0) return null;
+  const lower = cleanName.toLowerCase();
+  const exact = candidates.filter(
+    (c) => String(c?.name || '').trim().toLowerCase() === lower
+  );
+  const pool = exact.length > 0 ? exact : candidates;
+
+  const scoreCandidate = (c: any): number => {
+    let score = 0;
+    if (!isSeasonalVariant(c)) score += 20;
+    if (
+      typeof c?.icon === 'string' &&
+      c.icon.trim().length > 0 &&
+      c.icon.toLowerCase() !== 'inv_misc_questionmark'
+    ) {
+      score += 10;
+    }
+    if (type === 'spell') {
+      const crumbs: string[] = Array.isArray(c?.pinBreadcrumb)
+        ? c.pinBreadcrumb.map((s: any) => String(s).toLowerCase())
+        : [];
+      if (crumbs.includes('npc abilities')) score -= 15;
+      if (crumbs.includes('abilities') || crumbs.includes('talents')) score += 8;
+    }
+    if (typeof c?.popularity === 'number') {
+      score -= Math.min(c.popularity, 10) * 0.2;
+    }
+    return score;
+  };
+
+  return [...pool].sort((a, b) => scoreCandidate(b) - scoreCandidate(a))[0];
+}
+
+export async function resolveClassicEntity(
+  type: 'spell' | 'item',
+  rawName: string
+): Promise<ResolvedClassicEntity | null> {
+  const cleanName = rawName.replace(/\s*\(rank\s*\d+\)/i, '').trim();
+  if (!cleanName) return null;
+
+  await hydrateEntityCache();
+
+  const key = entityCacheKey(type, cleanName);
+  const cached = RESOLVED_ENTITY_MEM.get(key);
+  if (cached) return cached;
+
+  const inflight = RESOLVED_ENTITY_INFLIGHT.get(key);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<ResolvedClassicEntity | null> => {
+    try {
+      const targetType = type === 'spell' ? 6 : 3;
+      const suggestions = await fetchSuggestions(cleanName);
+      let candidates = suggestions.filter((r) => Number(r?.type) === targetType);
+
+      // Fallback to Wowhead Classic HTML search Listview if suggestions had no match
+      if (candidates.length === 0) {
+        const html = await fetchTextSafe(
+          `https://www.wowhead.com/classic/search?q=${encodeURIComponent(cleanName)}`
+        );
+        if (html) {
+          const parsed = extractListviewsFromHtml(html);
+          candidates = type === 'spell' ? parsed.spells : parsed.items;
+        }
+      }
+
+      const chosen = pickBestCandidate(candidates, cleanName, type);
+      if (!chosen?.id) return null;
+
+      const idStr = String(chosen.id);
+      const tip = await fetchTooltipPayload(type, idStr);
+      const iconSlug = cleanIconSlug(tip?.icon || chosen.icon);
+      const resolvedName = String(tip?.name || chosen.name || cleanName).trim();
+      const quality =
+        type === 'item'
+          ? normalizeQualityName(tip?.quality ?? chosen.quality ?? 1)
+          : undefined;
+
+      const resolved: ResolvedClassicEntity = {
+        type,
+        id: idStr,
+        name: resolvedName,
+        icon: iconSlug,
+        quality,
+        tooltip: tip?.tooltipLines?.length ? tip.tooltipLines.join('\n') : undefined,
+      };
+
+      saveEntityToCache(resolved, cleanName);
+      return resolved;
+    } catch {
+      return null;
+    } finally {
+      RESOLVED_ENTITY_INFLIGHT.delete(key);
+    }
+  })();
+
+  RESOLVED_ENTITY_INFLIGHT.set(key, task);
+  return task;
+}
+
+export async function searchClassicDatabase(
+  rawQuery: string,
+  faction?: string
+): Promise<ClassicDbSearchResult> {
+  const query = rawQuery.trim();
+  const factionFilter = normalizeFactionFilter(faction);
+  if (!query) {
+    return {
+      query: '',
+      factionFilter,
+      quests: [],
+      npcs: [],
+      items: [],
+      spells: [],
+      source: 'wowhead-classic',
+      note: 'Empty query.',
+    };
+  }
+
+  await hydrateEntityCache();
+
+  const [suggestions, searchHtml] = await Promise.all([
+    fetchSuggestions(query),
+    fetchTextSafe(`https://www.wowhead.com/classic/search?q=${encodeURIComponent(query)}`),
+  ]);
+
+  const listviews = searchHtml
+    ? extractListviewsFromHtml(searchHtml)
+    : { quests: [], npcs: [], items: [], spells: [] };
+
+  // If query matches a Classic Zone or Dungeon (type 7), fetch its dedicated zone page
+  // so dungeon guides get the full authoritative list of dungeon quests & drops
+  const zoneHit = suggestions.find(
+    (s) =>
+      Number(s?.type) === 7 &&
+      !isSeasonalVariant(s) &&
+      (String(s?.name || '').toLowerCase() === query.toLowerCase() ||
+        String(s?.name || '').toLowerCase().includes(query.toLowerCase()) ||
+        query.toLowerCase().includes(String(s?.name || '').toLowerCase()))
+  );
+
+  let zoneListviews = {
+    quests: [] as any[],
+    npcs: [] as any[],
+    items: [] as any[],
+    spells: [] as any[],
+  };
+  if (zoneHit?.id) {
+    const zoneHtml = await fetchTextSafe(`https://www.wowhead.com/classic/zone=${zoneHit.id}`);
+    if (zoneHtml) {
+      zoneListviews = extractListviewsFromHtml(zoneHtml);
+    }
+  }
+
+  // Merge quests (zone dungeon quests + search Listview + suggestions), filtering out SoD/SoM duplicates
+  const questMap = new Map<number, any>();
+  for (const q of [...zoneListviews.quests, ...listviews.quests]) {
+    const id = Number(q?.id);
+    if (Number.isFinite(id) && id > 0 && id < 70000 && !questMap.has(id)) {
+      questMap.set(id, q);
+    }
+  }
+  for (const s of suggestions) {
+    if (Number(s?.type) === 5 && !isSeasonalVariant(s)) {
+      const id = Number(s?.id);
+      if (Number.isFinite(id) && id > 0 && !questMap.has(id)) {
+        questMap.set(id, s);
+      }
+    }
+  }
+
+  // Merge NPCs
+  const npcMap = new Map<number, any>();
+  for (const n of [...listviews.npcs, ...zoneListviews.npcs]) {
+    const id = Number(n?.id);
+    if (Number.isFinite(id) && id > 0 && !npcMap.has(id)) npcMap.set(id, n);
+  }
+  for (const s of suggestions) {
+    if (Number(s?.type) === 1 && !isSeasonalVariant(s)) {
+      const id = Number(s?.id);
+      if (Number.isFinite(id) && id > 0 && !npcMap.has(id)) npcMap.set(id, s);
+    }
+  }
+
+  // Merge Items
+  const itemMap = new Map<number, any>();
+  for (const it of [...listviews.items, ...zoneListviews.items]) {
+    const id = Number(it?.id);
+    if (Number.isFinite(id) && id > 0 && id < 200000 && !itemMap.has(id)) itemMap.set(id, it);
+  }
+  for (const s of suggestions) {
+    if (Number(s?.type) === 3 && !isSeasonalVariant(s)) {
+      const id = Number(s?.id);
+      if (Number.isFinite(id) && id > 0 && !itemMap.has(id)) itemMap.set(id, s);
+    }
+  }
+
+  // Merge Spells
+  const spellMap = new Map<number, any>();
+  for (const sp of listviews.spells) {
+    const id = Number(sp?.id);
+    if (Number.isFinite(id) && id > 0 && !spellMap.has(id)) spellMap.set(id, sp);
+  }
+  for (const s of suggestions) {
+    if (Number(s?.type) === 6 && !isSeasonalVariant(s)) {
+      const id = Number(s?.id);
+      if (Number.isFinite(id) && id > 0 && !spellMap.has(id)) spellMap.set(id, s);
+    }
+  }
+
+  // Pre-filter quests by faction side before fetching detailed tooltips
+  const preFilteredQuests = Array.from(questMap.values())
+    .filter((q) => {
+      const side = sideNumberToLabel(typeof q.side === 'number' ? q.side : undefined);
+      return matchesFactionFilter(side, factionFilter);
+    })
+    .slice(0, 8);
+
+  // Enrich top 8 faction-filtered quests with tooltips, Start/End NPCs, and Start NPC zone/coords
+  const enrichedQuests: ClassicQuestEntry[] = await Promise.all(
+    preFilteredQuests.map(async (q) => {
+      const id = Number(q.id);
+      const [tip, questHtml] = await Promise.all([
+        fetchTooltipPayload('quest', id),
+        fetchTextSafe(`https://www.wowhead.com/classic/quest=${id}`, 5000),
+      ]);
+      const facts = questHtml ? parseQuestPageQuickFacts(questHtml) : {};
+
+      let startZone: string | undefined;
+      let startCoords: string | undefined;
+      if (facts.startNpcId) {
+        const npcTip = await fetchTooltipPayload('npc', facts.startNpcId);
+        const mappedZone = resolveZoneName(npcTip?.mapZoneId);
+        const fallbackLine = npcTip?.tooltipLines?.find(
+          (line) =>
+            line !== facts.startNpc &&
+            !line.toLowerCase().startsWith('level ') &&
+            !line.toLowerCase().includes('react:') &&
+            line.length < 40
+        );
+        startZone = mappedZone || fallbackLine;
+        startCoords = npcTip?.mapCoords;
+      }
+
+      const side =
+        facts.side || sideNumberToLabel(typeof q.side === 'number' ? q.side : undefined);
+      const zone =
+        resolveZoneName(typeof q.category === 'number' ? q.category : undefined) || facts.zone;
+      const summaryLines = (tip?.tooltipLines || []).slice(0, 6);
+
+      return {
+        id,
+        name: String(tip?.name || q.name || `Quest #${id}`).trim(),
+        side,
+        level: typeof q.level === 'number' ? q.level : facts.level,
+        reqLevel: typeof q.reqlevel === 'number' ? q.reqlevel : facts.reqLevel,
+        zone,
+        startNpc: facts.startNpc,
+        startZone,
+        startCoords,
+        endNpc: facts.endNpc,
+        tooltipSummary: summaryLines.length > 0 ? summaryLines.join(' | ') : undefined,
+        url: `https://www.wowhead.com/classic/quest=${id}`,
+      };
+    })
+  );
+
+  const quests = enrichedQuests.filter((q) => matchesFactionFilter(q.side, factionFilter));
+
+  // Enrich top 4 NPCs
+  const npcs: ClassicNpcEntry[] = await Promise.all(
+    Array.from(npcMap.values())
+      .slice(0, 4)
+      .map(async (n) => {
+        const id = Number(n.id);
+        const tip = await fetchTooltipPayload('npc', id);
+        const locIds: number[] = Array.isArray(n.location) ? n.location : [];
+        const zone =
+          resolveZoneName(tip?.mapZoneId) ||
+          locIds.map((z) => resolveZoneName(Number(z))).find(Boolean);
+        const level =
+          n.minlevel && n.maxlevel
+            ? n.minlevel === n.maxlevel
+              ? String(n.minlevel)
+              : `${n.minlevel}-${n.maxlevel}`
+            : undefined;
+        return {
+          id,
+          name: String(tip?.name || n.name || `NPC #${id}`).trim(),
+          zone,
+          coords: tip?.mapCoords,
+          level,
+          tooltipSummary: tip?.tooltipLines?.length
+            ? tip.tooltipLines.slice(0, 4).join(' | ')
+            : undefined,
+          url: `https://www.wowhead.com/classic/npc=${id}`,
+        };
+      })
+  );
+
+  // Enrich top 5 items and seed entity cache
+  const items: ClassicItemEntry[] = await Promise.all(
+    Array.from(itemMap.values())
+      .slice(0, 5)
+      .map(async (it) => {
+        const id = Number(it.id);
+        const tip = await fetchTooltipPayload('item', id);
+        const name = String(tip?.name || it.name || `Item #${id}`).trim();
+        const icon = cleanIconSlug(tip?.icon || it.icon);
+        const quality = normalizeQualityName(tip?.quality ?? it.quality ?? 1);
+        saveEntityToCache({
+          type: 'item',
+          id: String(id),
+          name,
+          icon,
+          quality,
+          tooltip: tip?.tooltipLines?.length ? tip.tooltipLines.join('\n') : undefined,
+        });
+        return {
+          id,
+          name,
+          icon,
+          quality,
+          level: typeof it.level === 'number' ? it.level : undefined,
+          tooltipSummary: tip?.tooltipLines?.length
+            ? tip.tooltipLines.slice(0, 5).join(' | ')
+            : undefined,
+          url: `https://www.wowhead.com/classic/item=${id}`,
+        };
+      })
+  );
+
+  // Enrich top 4 spells and seed entity cache
+  const spells: ClassicSpellEntry[] = await Promise.all(
+    Array.from(spellMap.values())
+      .slice(0, 4)
+      .map(async (sp) => {
+        const id = Number(sp.id);
+        const tip = await fetchTooltipPayload('spell', id);
+        const name = String(tip?.name || sp.name || `Spell #${id}`).trim();
+        const icon = cleanIconSlug(tip?.icon || sp.icon);
+        saveEntityToCache({
+          type: 'spell',
+          id: String(id),
+          name,
+          icon,
+          tooltip: tip?.tooltipLines?.length ? tip.tooltipLines.join('\n') : undefined,
+        });
+        return {
+          id,
+          name,
+          icon,
+          tooltipSummary: tip?.tooltipLines?.length
+            ? tip.tooltipLines.slice(0, 4).join(' | ')
+            : undefined,
+          url: `https://www.wowhead.com/classic/spell=${id}`,
+        };
+      })
+  );
+
+  const totalHits = quests.length + npcs.length + items.length + spells.length;
+  return {
+    query,
+    factionFilter,
+    matchedZone: zoneHit?.name ? String(zoneHit.name) : undefined,
+    quests,
+    npcs,
+    items,
+    spells,
+    source: 'wowhead-classic',
+    note:
+      totalHits === 0
+        ? 'No live Classic DB results returned (possibly offline or ambiguous query).'
+        : undefined,
+  };
 }
 
 export function fetchEntityTooltip(
@@ -115,7 +1048,7 @@ export function fetchEntityTooltip(
 ): Promise<ResolvedTooltip> {
   const cleanName = rawName.replace(/\s*\(rank\s*\d+\)/i, '').trim();
   const cacheKey = `${kind}:${cleanName.toLowerCase()}:${levelStr || 'max'}`;
-  const existing = ENTITY_CACHE.get(cacheKey);
+  const existing = TOOLTIP_CACHE.get(cacheKey);
   if (existing) return existing;
 
   const promise = (async (): Promise<ResolvedTooltip> => {
@@ -127,17 +1060,18 @@ export function fetchEntityTooltip(
       : undefined;
 
     try {
-      const sugRes = await fetch(
-        `https://www.wowhead.com/classic/search/suggestions-template?q=${encodeURIComponent(cleanName)}`
-      );
-      const sugData = await sugRes.json();
-      const results: any[] = Array.isArray(sugData?.results) ? sugData.results : [];
+      const results = await fetchSuggestions(cleanName);
       const targetType = kind === 'spell' ? 6 : 3;
 
       const exactMatches = results.filter(
-        (r) => r?.type === targetType && String(r?.name || '').toLowerCase() === cleanName.toLowerCase()
+        (r) =>
+          Number(r?.type) === targetType &&
+          String(r?.name || '').toLowerCase() === cleanName.toLowerCase()
       );
-      const candidates = exactMatches.length > 0 ? exactMatches : results.filter((r) => r?.type === targetType);
+      const candidates =
+        exactMatches.length > 0
+          ? exactMatches
+          : results.filter((r) => Number(r?.type) === targetType);
 
       if (candidates.length > 0) {
         let chosen = candidates[0];
@@ -147,21 +1081,29 @@ export function fetchEntityTooltip(
           chosen = sorted[Math.max(0, idx)];
         }
 
-        const tipRes = await fetch(`https://nether.wowhead.com/classic/tooltip/${kind}/${chosen.id}`);
-        const tipData = await tipRes.json();
-        const iconName = String(tipData?.icon || chosen?.icon || '').toLowerCase();
-        const iconUrl = iconName ? `https://wow.zamimg.com/images/wow/icons/medium/${iconName}.jpg` : null;
-        const lines = parseWowheadHtml(String(tipData?.tooltip || ''));
+        const tip = await fetchTooltipPayload(kind, chosen.id);
+        const iconName = cleanIconSlug(tip?.icon || chosen?.icon);
+        const iconUrl =
+          iconName && iconName !== 'inv_misc_questionmark'
+            ? `https://wow.zamimg.com/images/wow/icons/medium/${iconName}.jpg`
+            : null;
+        const lines = tip?.tooltipLines || [];
         const filteredLines = lines.filter((l) => l.toLowerCase() !== cleanName.toLowerCase());
 
         return {
           kind,
-          name: String(tipData?.name || cleanName),
+          name: String(tip?.name || cleanName),
           rankLabel,
           iconUrl,
-          qualityColor: kind === 'spell' ? '#f5b041' : QUALITY_COLORS[Number(tipData?.quality ?? 1)] || '#ffffff',
+          qualityColor:
+            kind === 'spell'
+              ? '#f5b041'
+              : QUALITY_COLORS[Number(tip?.quality ?? chosen?.quality ?? 1)] || '#ffffff',
           metaLine: rankLabel || (kind === 'item' ? 'Classic Item' : 'Classic Spell'),
-          bodyLines: filteredLines.length > 0 ? filteredLines.slice(0, 10) : ['Verified Classic database entry.'],
+          bodyLines:
+            filteredLines.length > 0
+              ? filteredLines.slice(0, 10)
+              : ['Verified Classic database entry.'],
         };
       }
     } catch {}
@@ -177,7 +1119,7 @@ export function fetchEntityTooltip(
     };
   })();
 
-  ENTITY_CACHE.set(cacheKey, promise);
+  TOOLTIP_CACHE.set(cacheKey, promise);
   return promise;
 }
 

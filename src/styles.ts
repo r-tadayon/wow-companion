@@ -97,7 +97,7 @@ export const styles = StyleSheet.create({
   inlineMapWrapper: { width: '100%', position: 'relative', backgroundColor: '#13161b' },
   webview: { flex: 1, width: '100%', backgroundColor: '#13161b' },
   mapTouchOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: 'flex-end',
     alignItems: 'center',
     paddingBottom: 10,

@@ -1,10 +1,16 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Image, Linking, Pressable, Text, View } from 'react-native';
 import { styles } from './styles';
 import { buildForeverMapUrl } from './tools';
 import { EntityRef, MapCardData } from './types';
+import {
+  getCachedClassicEntity,
+  normalizeQualityName,
+  resolveClassicEntity,
+} from './wowdb';
 
 const QUALITY_COLORS: Record<string, string> = {
+  poor: '#9d9d9d',
   common: '#ffffff',
   uncommon: '#1eff00',
   rare: '#0070dd',
@@ -15,6 +21,119 @@ const QUALITY_COLORS: Record<string, string> = {
 export function getIconUrl(iconSlug: string): string {
   const clean = (iconSlug || 'inv_misc_questionmark').toLowerCase().replace(/[^a-z0-9_]/g, '');
   return `https://wow.zamimg.com/images/wow/icons/medium/${clean || 'inv_misc_questionmark'}.jpg`;
+}
+
+type ParsedEntityTag = {
+  name: string;
+  initialId?: string;
+  initialIcon?: string;
+  initialQuality?: string;
+};
+
+function parseEntityTag(type: 'spell' | 'item', payload: string): ParsedEntityTag {
+  const parts = payload.split('|').map((s) => s.trim());
+  if (parts.length === 1) {
+    return { name: parts[0] || (type === 'spell' ? 'Spell' : 'Item') };
+  }
+  if (parts.length === 2) {
+    const [first, second] = parts;
+    if (/^\d+$/.test(first)) {
+      return { initialId: first, name: second || (type === 'spell' ? 'Spell' : 'Item') };
+    }
+    if (
+      type === 'item' &&
+      ['poor', 'common', 'uncommon', 'rare', 'epic', 'legendary'].includes(second.toLowerCase())
+    ) {
+      return { name: first || 'Item', initialQuality: second.toLowerCase() };
+    }
+    return { name: first || second || (type === 'spell' ? 'Spell' : 'Item') };
+  }
+  // Backward compatibility for [[spell:id|icon|name]] and [[item:id|icon|name|quality]]
+  const [id = '0', icon = 'inv_misc_questionmark', name = type === 'spell' ? 'Spell' : 'Item', quality] =
+    parts;
+  return {
+    initialId: id,
+    initialIcon: icon,
+    name: name || (type === 'spell' ? 'Spell' : 'Item'),
+    initialQuality: quality ? quality.toLowerCase() : undefined,
+  };
+}
+
+export function EntityPill({
+  type,
+  name,
+  initialId,
+  initialIcon,
+  initialQuality,
+  onSelect,
+}: {
+  type: 'spell' | 'item';
+  name: string;
+  initialId?: string;
+  initialIcon?: string;
+  initialQuality?: string;
+  onSelect?: (entity: EntityRef) => void;
+}) {
+  const [resolved, setResolved] = useState<EntityRef>(() => {
+    const cached = getCachedClassicEntity(type, name);
+    const keepRankName = /\(rank\s*\d+\)/i.test(name);
+    return {
+      type,
+      id: cached?.id || initialId || '0',
+      name: keepRankName ? name : cached?.name || name,
+      icon: cached?.icon || initialIcon || 'inv_misc_questionmark',
+      quality:
+        type === 'item'
+          ? cached?.quality || (initialQuality ? normalizeQualityName(initialQuality) : undefined)
+          : undefined,
+    };
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const keepRankName = /\(rank\s*\d+\)/i.test(name);
+    const syncCached = getCachedClassicEntity(type, name);
+    if (syncCached) {
+      setResolved({
+        type,
+        id: syncCached.id,
+        name: keepRankName ? name : syncCached.name,
+        icon: syncCached.icon,
+        quality: type === 'item' ? syncCached.quality : undefined,
+      });
+      return;
+    }
+
+    resolveClassicEntity(type, name).then((res) => {
+      if (cancelled || !res) return;
+      setResolved({
+        type: res.type,
+        id: res.id,
+        name: keepRankName ? name : res.name,
+        icon: res.icon,
+        quality: res.type === 'item' ? res.quality : undefined,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [type, name]);
+
+  const qKey = (resolved.quality || '').toLowerCase();
+  const qColor = type === 'item' ? QUALITY_COLORS[qKey] || '#60a5fa' : undefined;
+
+  return (
+    <Pressable
+      style={[styles.entityPill, qColor ? { borderColor: qColor } : undefined]}
+      onPress={() => onSelect?.(resolved)}
+    >
+      <Image source={{ uri: getIconUrl(resolved.icon) }} style={styles.entityIcon} />
+      <Text style={[styles.entityText, qColor ? { color: qColor } : undefined]}>
+        {resolved.name}
+      </Text>
+    </Pressable>
+  );
 }
 
 type InlineHandlers = {
@@ -30,31 +149,30 @@ function renderInline(line: string, keyPrefix: string, handlers: InlineHandlers)
     if (!part) return null;
     const key = `${keyPrefix}-${idx}`;
     if (part.startsWith('[[spell:') && part.endsWith(']]')) {
-      const [id = '0', icon = 'inv_misc_questionmark', name = 'Spell'] = part.slice(8, -2).split('|');
+      const parsed = parseEntityTag('spell', part.slice(8, -2));
       return (
-        <Pressable
+        <EntityPill
           key={key}
-          style={styles.entityPill}
-          onPress={() => handlers.onSelectEntity?.({ type: 'spell', id: id.trim(), name: name.trim(), icon: icon.trim() })}
-        >
-          <Image source={{ uri: getIconUrl(icon) }} style={styles.entityIcon} />
-          <Text style={styles.entityText}>{name.trim()}</Text>
-        </Pressable>
+          type="spell"
+          name={parsed.name}
+          initialId={parsed.initialId}
+          initialIcon={parsed.initialIcon}
+          onSelect={handlers.onSelectEntity}
+        />
       );
     }
     if (part.startsWith('[[item:') && part.endsWith(']]')) {
-      const [id = '0', icon = 'inv_misc_questionmark', name = 'Item', quality = 'rare'] = part.slice(7, -2).split('|');
-      const qKey = quality.trim().toLowerCase();
-      const qColor = QUALITY_COLORS[qKey] || '#60a5fa';
+      const parsed = parseEntityTag('item', part.slice(7, -2));
       return (
-        <Pressable
+        <EntityPill
           key={key}
-          style={[styles.entityPill, { borderColor: qColor }]}
-          onPress={() => handlers.onSelectEntity?.({ type: 'item', id: id.trim(), name: name.trim(), icon: icon.trim(), quality: qKey })}
-        >
-          <Image source={{ uri: getIconUrl(icon) }} style={styles.entityIcon} />
-          <Text style={[styles.entityText, { color: qColor }]}>{name.trim()}</Text>
-        </Pressable>
+          type="item"
+          name={parsed.name}
+          initialId={parsed.initialId}
+          initialIcon={parsed.initialIcon}
+          initialQuality={parsed.initialQuality}
+          onSelect={handlers.onSelectEntity}
+        />
       );
     }
     if (part.startsWith('[[map:') && part.endsWith(']]')) {

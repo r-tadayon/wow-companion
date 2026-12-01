@@ -40,7 +40,7 @@ export async function runAgentTurn(
     role: m.role === 'user' ? 'user' : 'model',
     parts: [{ text: m.text }],
   }));
-  for (let step = 0; step < 4; step++) {
+  for (let step = 0; step < 6; step++) {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
