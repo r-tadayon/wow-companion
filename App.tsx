@@ -7,6 +7,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   applyProfileToMemory,
   fetchCharacterProfile,
+  getArmoryProxyUrl,
   isProfileStale,
   loadCachedCharacterProfile,
   saveCachedCharacterProfile,
@@ -97,13 +98,23 @@ function CompanionScreen() {
       targetPrefs: AppPreferences,
       opts?: { forceRefresh?: boolean; silent?: boolean }
     ) => {
-      const proxyUrl = (targetPrefs.armoryProxyUrl || '').trim();
       const charName = (targetPrefs.memory.characterName || '').trim();
       const region = (targetPrefs.memory.region || 'US').trim();
       const ruleset = (targetPrefs.memory.ruleset || '').trim();
-      if (!proxyUrl || !charName || !charName.includes(' ')) {
+      if (!charName || !charName.includes(' ')) {
         if (!opts?.silent) {
-          setArmoryError('Enter Character Name (First Last) and Armory Proxy URL in Settings.');
+          setArmoryError('Enter your WoW: Forever Character Name (First Last) in Settings.');
+        }
+        return;
+      }
+      if (!getArmoryProxyUrl()) {
+        if (!opts?.silent) {
+          setArmoryError(
+            'Armory backend Worker is not configured yet. Deploy cloudflare-worker and set DEFAULT_ARMORY_PROXY_URL in src/armory.ts.'
+          );
+          setArmoryStatus(
+            'Armory backend Worker URL not yet configured in src/armory.ts.'
+          );
         }
         return;
       }
@@ -115,9 +126,8 @@ function CompanionScreen() {
       }
 
       try {
-        const fetched = await fetchCharacterProfile(proxyUrl, region, charName, {
+        const fetched = await fetchCharacterProfile(region, charName, {
           ruleset,
-          proxyKey: targetPrefs.armoryProxyKey,
           forceRefresh: opts?.forceRefresh,
         });
         setCharacterProfile(fetched);
@@ -160,7 +170,7 @@ function CompanionScreen() {
       setAuthLoaded(true);
 
       if (
-        storedPrefs.armoryProxyUrl?.trim() &&
+        getArmoryProxyUrl() &&
         storedPrefs.memory.characterName?.trim() &&
         isProfileStale(cachedProfile)
       ) {
@@ -230,7 +240,7 @@ function CompanionScreen() {
 
       // Background refresh during active session if snapshot is stale (>15 min)
       if (
-        prefsRef.current.armoryProxyUrl?.trim() &&
+        getArmoryProxyUrl() &&
         prefsRef.current.memory.characterName?.trim() &&
         isProfileStale(profileRef.current)
       ) {
@@ -457,26 +467,20 @@ function CompanionScreen() {
         visible={settingsOpen}
         apiKey={apiKey}
         memory={prefs.memory}
-        armoryProxyUrl={prefs.armoryProxyUrl}
-        armoryProxyKey={prefs.armoryProxyKey}
         syncingArmory={syncingArmory}
         armoryStatus={armoryStatus}
         onClose={() => setSettingsOpen(false)}
         onDisconnect={handleDisconnect}
-        onSaveMemory={async (nextMemory, nextProxyUrl, nextProxyKey) => {
+        onSaveMemory={async (nextMemory) => {
           await updatePrefs({
             ...prefs,
             memory: nextMemory,
-            armoryProxyUrl: nextProxyUrl ?? prefs.armoryProxyUrl,
-            armoryProxyKey: nextProxyKey ?? prefs.armoryProxyKey,
           });
           setSettingsOpen(false);
         }}
-        onSyncArmory={async (characterName, region, ruleset, proxyUrl, proxyKey) => {
+        onSyncArmory={async (characterName, region, ruleset) => {
           const nextPrefs: AppPreferences = {
             ...prefsRef.current,
-            armoryProxyUrl: proxyUrl,
-            armoryProxyKey: proxyKey,
             memory: {
               ...prefsRef.current.memory,
               characterName,

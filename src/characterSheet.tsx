@@ -248,9 +248,9 @@ export function CharacterSheetModal({
             <View style={styles.sectionCard}>
               <Text style={styles.cardTitle}>Connect Live WoW: Forever Armory</Text>
               <Text style={styles.subtitle}>
-                Enter your WoW: Forever Character Name (First + Last), Region, Ruleset, and your
-                Cloudflare Armory Proxy URL in Settings to automatically pull your portrait, gear,
-                stats, talents, professions, and reputations.
+                Enter your WoW: Forever Character Name (First + Last), Region, and Ruleset in
+                Settings to automatically pull your portrait, gear, stats, talents, professions,
+                and reputations.
               </Text>
               <TouchableOpacity
                 style={styles.primaryBtn}

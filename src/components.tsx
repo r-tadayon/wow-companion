@@ -154,8 +154,6 @@ export function SettingsModal({
   visible,
   apiKey,
   memory,
-  armoryProxyUrl,
-  armoryProxyKey,
   syncingArmory,
   armoryStatus,
   onSaveMemory,
@@ -166,21 +164,13 @@ export function SettingsModal({
   visible: boolean;
   apiKey: string;
   memory: CharacterMemory;
-  armoryProxyUrl?: string;
-  armoryProxyKey?: string;
   syncingArmory?: boolean;
   armoryStatus?: string;
-  onSaveMemory: (
-    nextMemory: CharacterMemory,
-    nextProxyUrl?: string,
-    nextProxyKey?: string
-  ) => void;
+  onSaveMemory: (nextMemory: CharacterMemory) => void;
   onSyncArmory: (
     characterName: string,
     region: string,
-    ruleset: string,
-    proxyUrl: string,
-    proxyKey: string
+    ruleset: string
   ) => Promise<void>;
   onDisconnect: () => void;
   onClose: () => void;
@@ -188,18 +178,14 @@ export function SettingsModal({
   const [draft, setDraft] = useState<CharacterMemory>(memory);
   const [profInput, setProfInput] = useState('');
   const [goalsInput, setGoalsInput] = useState('');
-  const [proxyUrlDraft, setProxyUrlDraft] = useState(armoryProxyUrl || '');
-  const [proxyKeyDraft, setProxyKeyDraft] = useState(armoryProxyKey || '');
 
   useEffect(() => {
     if (visible) {
       setDraft(memory);
       setProfInput(memory.professions.join(', '));
       setGoalsInput(memory.goals.join(', '));
-      setProxyUrlDraft(armoryProxyUrl || '');
-      setProxyKeyDraft(armoryProxyKey || '');
     }
-  }, [visible, memory, armoryProxyUrl, armoryProxyKey]);
+  }, [visible, memory]);
 
   const maskedKey = apiKey.length > 8 ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : '••••••••';
   const selectedRegion = (draft.region || 'US').toUpperCase();
@@ -209,7 +195,7 @@ export function SettingsModal({
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.modalHeader}>
-          <Text style={styles.title}>Settings & Armory</Text>
+          <Text style={styles.title}>Settings & Character</Text>
           <TouchableOpacity style={styles.modalBtn} onPress={onClose}>
             <Text style={styles.editBtn}>Close</Text>
           </TouchableOpacity>
@@ -227,11 +213,10 @@ export function SettingsModal({
           </View>
 
           <View style={styles.sectionCard}>
-            <Text style={styles.cardTitle}>WoW: Forever Auto-Sync (Armory)</Text>
+            <Text style={styles.cardTitle}>WoW: Forever Character Sync</Text>
             <Text style={styles.subtitle}>
-              Enter your WoW: Forever First + Last name, region, ruleset, and Cloudflare Worker
-              Armory Proxy URL to automatically pull portrait, level, gear, stats, talents,
-              professions, and reputations.
+              Enter your WoW: Forever First + Last name, region, and ruleset. Your portrait,
+              level, class, gear, stats, talents, professions, and reputations sync automatically.
             </Text>
 
             <Text style={styles.label}>Character Name (First Last)</Text>
@@ -280,28 +265,6 @@ export function SettingsModal({
               })}
             </View>
 
-            <Text style={styles.label}>Armory Proxy URL (Cloudflare Worker)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="https://wow-forever-armory-proxy.<you>.workers.dev"
-              placeholderTextColor="#555"
-              autoCapitalize="none"
-              autoCorrect={false}
-              value={proxyUrlDraft}
-              onChangeText={setProxyUrlDraft}
-            />
-
-            <Text style={styles.label}>Proxy API Key (Optional)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Leave blank if your Worker has no PROXY_API_KEY"
-              placeholderTextColor="#555"
-              secureTextEntry
-              autoCapitalize="none"
-              value={proxyKeyDraft}
-              onChangeText={setProxyKeyDraft}
-            />
-
             {armoryStatus ? (
               <Text style={styles.modalSub}>{armoryStatus}</Text>
             ) : null}
@@ -313,20 +276,18 @@ export function SettingsModal({
                 onSyncArmory(
                   (draft.characterName || '').trim(),
                   selectedRegion,
-                  selectedRuleset,
-                  proxyUrlDraft.trim(),
-                  proxyKeyDraft.trim()
+                  selectedRuleset
                 )
               }
             >
               <Text style={styles.primaryBtnText}>
-                {syncingArmory ? 'Syncing from WoW: Forever Armory...' : 'Save & Sync Character Now'}
+                {syncingArmory ? 'Syncing from WoW: Forever Armory...' : 'Save & Sync Character'}
               </Text>
             </TouchableOpacity>
           </View>
 
           <Text style={styles.subtitle}>
-            Manual overrides & preferences (auto-filled when Armory sync is connected):
+            Optional notes & manual fallback (auto-filled when Armory sync is active):
           </Text>
           <View style={styles.row}>
             <View style={styles.halfCol}>
@@ -365,25 +326,21 @@ export function SettingsModal({
           <TouchableOpacity
             style={styles.primaryBtn}
             onPress={() =>
-              onSaveMemory(
-                {
-                  ...draft,
-                  characterName: (draft.characterName || '').trim(),
-                  faction: draft.faction.trim(),
-                  race: draft.race.trim(),
-                  charClass: draft.charClass.trim(),
-                  spec: draft.spec.trim(),
-                  level: draft.level.trim(),
-                  region: selectedRegion,
-                  ruleset: selectedRuleset,
-                  professions: profInput.split(',').map((s) => s.trim()).filter(Boolean),
-                  playstyle: draft.playstyle.trim(),
-                  goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean),
-                  notes: draft.notes.trim(),
-                },
-                proxyUrlDraft.trim(),
-                proxyKeyDraft.trim()
-              )
+              onSaveMemory({
+                ...draft,
+                characterName: (draft.characterName || '').trim(),
+                faction: draft.faction.trim(),
+                race: draft.race.trim(),
+                charClass: draft.charClass.trim(),
+                spec: draft.spec.trim(),
+                level: draft.level.trim(),
+                region: selectedRegion,
+                ruleset: selectedRuleset,
+                professions: profInput.split(',').map((s) => s.trim()).filter(Boolean),
+                playstyle: draft.playstyle.trim(),
+                goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean),
+                notes: draft.notes.trim(),
+              })
             }
           >
             <Text style={styles.primaryBtnText}>Save Settings</Text>

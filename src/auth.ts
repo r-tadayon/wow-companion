@@ -122,8 +122,6 @@ export async function loadPreferences(): Promise<AppPreferences> {
         effort: parsed.effort || DEFAULT_PREFS.effort,
         availableModels: models,
         memory: { ...EMPTY_MEMORY, ...(parsed.memory || {}) },
-        armoryProxyUrl: typeof parsed.armoryProxyUrl === 'string' ? parsed.armoryProxyUrl : '',
-        armoryProxyKey: typeof parsed.armoryProxyKey === 'string' ? parsed.armoryProxyKey : '',
       };
     }
   } catch {}

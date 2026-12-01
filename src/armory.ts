@@ -4,6 +4,15 @@ import { CharacterMemory, CharacterProfile } from './types';
 const ARMORY_PROFILE_CACHE_KEY = 'wow_forever_character_profile_v1';
 export const ARMORY_STALE_MS = 15 * 60 * 1000;
 
+// Developer-configured single shared Cloudflare Worker proxy URL for all app users.
+// Set via EXPO_PUBLIC_ARMORY_PROXY_URL or paste your deployed *.workers.dev URL below once deployed.
+export const DEFAULT_ARMORY_PROXY_URL =
+  (process.env.EXPO_PUBLIC_ARMORY_PROXY_URL || '').trim();
+
+export function getArmoryProxyUrl(): string {
+  return DEFAULT_ARMORY_PROXY_URL.replace(/\/+$/, '');
+}
+
 export const FOREVER_REGIONS = ['US', 'EU', 'KR', 'TW'] as const;
 export const FOREVER_RULESETS = ['Normal', 'PvP', 'RP', 'RP-PvP', 'Hardcore'] as const;
 
@@ -49,14 +58,15 @@ export function isProfileStale(
 }
 
 export async function fetchCharacterProfile(
-  proxyUrl: string,
   region: string,
   fullName: string,
-  options?: { ruleset?: string; proxyKey?: string; forceRefresh?: boolean }
+  options?: { ruleset?: string; forceRefresh?: boolean }
 ): Promise<CharacterProfile> {
-  const base = proxyUrl.trim().replace(/\/+$/, '');
+  const base = getArmoryProxyUrl();
   if (!base) {
-    throw new Error('Set your WoW: Forever Armory Proxy URL in Settings first.');
+    throw new Error(
+      'WoW: Forever Armory sync is not yet connected to a backend Worker. Deploy cloudflare-worker and set DEFAULT_ARMORY_PROXY_URL in src/armory.ts.'
+    );
   }
 
   const slug = buildCharacterSlug(fullName);
@@ -79,9 +89,6 @@ export async function fetchCharacterProfile(
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  if (options?.proxyKey?.trim()) {
-    headers['X-Proxy-Key'] = options.proxyKey.trim();
-  }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;

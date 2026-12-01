@@ -20,10 +20,10 @@ npx wrangler deploy
 npx wrangler secret put PROXY_API_KEY
 ```
 
-## 3. Connect in the WoW: Forever Companion App
-1. Open **Settings** in the mobile app.
-2. Under **WoW: Forever Armory Sync**, paste your deployed Worker URL (e.g. `https://wow-forever-armory-proxy.<your-subdomain>.workers.dev`).
-3. Enter your **Character Name** (`First Last`), choose your **Region** and **Ruleset**, and tap **Sync Character Now**.
+## 3. Connect Once in the App Config (Developer Step)
+1. Copy the deployed Worker URL printed by `wrangler deploy` (e.g. `https://wow-forever-armory-proxy.<your-subdomain>.workers.dev`).
+2. Paste it into `DEFAULT_ARMORY_PROXY_URL` in `src/armory.ts` (or set `EXPO_PUBLIC_ARMORY_PROXY_URL` in `.env`).
+3. End users never see a proxy URL or API key—they simply enter their **Character Name (First Last)**, **Region**, and **Ruleset** in Settings.
 
 ## Notes on Blizzard's WoW: Forever API
 - WoW: Forever is realmless; characters are looked up globally per region by `firstname-surname`.

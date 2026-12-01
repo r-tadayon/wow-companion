@@ -119,8 +119,6 @@ export type AppPreferences = {
   effort: EffortLevel;
   availableModels: ModelOption[];
   memory: CharacterMemory;
-  armoryProxyUrl?: string;
-  armoryProxyKey?: string;
 };
 
 export type EntityRef = {
