@@ -1,6 +1,12 @@
 name = "wow-forever-armory-proxy"
 main = "src/index.ts"
-compatibility_date = "2026-11-01"
+compatibility_date = "2026-12-01"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [vars]
 CACHE_TTL_SECONDS = "600"
