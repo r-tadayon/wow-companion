@@ -1,14 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView,
+  ActivityIndicator, Image, KeyboardAvoidingView, Platform, ScrollView,
   Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import {
+  applyProfileToMemory,
+  fetchCharacterProfile,
+  isProfileStale,
+  loadCachedCharacterProfile,
+  saveCachedCharacterProfile,
+} from './src/armory';
 import {
   clearStoredApiKey, DEFAULT_GEMINI_MODELS, DEFAULT_PREFS,
   loadPreferences, loadStoredApiKey, openGoogleAIStudio,
   savePreferences, saveStoredApiKey, verifyAndFetchGoogleModels,
 } from './src/auth';
+import { CharacterSheetModal } from './src/characterSheet';
 import {
   EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
@@ -16,20 +24,35 @@ import { runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
 import {
-  AppPreferences, CharacterMemory, ChatMessage, EffortLevel, EntityRef, MapCardData,
+  AppPreferences, CharacterMemory, CharacterProfile, ChatMessage,
+  EffortLevel, EntityRef, MapCardData,
 } from './src/types';
 
-function formatHeaderSummary(m: CharacterMemory): string {
+function formatHeaderTitle(m: CharacterMemory, p: CharacterProfile | null): string {
+  if (p?.fullName) return p.fullName;
+  if (m.characterName?.trim()) return m.characterName.trim();
   const parts: string[] = [];
   if (m.level) parts.push(`Lv.${m.level}`);
   if (m.faction) parts.push(m.faction);
-  if (m.race) parts.push(m.race);
   if (m.spec) parts.push(m.spec);
   if (m.charClass) parts.push(m.charClass);
-  const realm = [m.region, m.ruleset].filter(Boolean).join(' ');
+  return parts.join(' ') || 'WoW: Forever Companion';
+}
+
+function formatHeaderSub(m: CharacterMemory, p: CharacterProfile | null): string {
+  const parts: string[] = [];
+  const faction = p?.faction || m.faction;
+  const spec = p?.spec || m.spec;
+  const charClass = p?.charClass || m.charClass;
+  const region = p?.region || m.region;
+  const ruleset = p?.ruleset || m.ruleset;
+  if (faction) parts.push(faction);
+  if (spec) parts.push(spec);
+  if (charClass) parts.push(charClass);
+  const realm = [region, ruleset].filter(Boolean).join(' ');
   const main = parts.join(' ');
-  if (main && realm) return `${main} (${realm})`;
-  return main || realm || 'WoW Forever Companion';
+  if (main && realm) return `${main} • ${realm}`;
+  return main || realm || 'Tap to view Character Sheet';
 }
 
 function CompanionScreen() {
@@ -39,6 +62,11 @@ function CompanionScreen() {
   const [verifying, setVerifying] = useState(false);
   const [authError, setAuthError] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
+  const [characterProfile, setCharacterProfile] = useState<CharacterProfile | null>(null);
+  const [syncingArmory, setSyncingArmory] = useState(false);
+  const [armoryError, setArmoryError] = useState('');
+  const [armoryStatus, setArmoryStatus] = useState('');
+  const [characterSheetOpen, setCharacterSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
@@ -47,22 +75,99 @@ function CompanionScreen() {
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const prefsRef = useRef<AppPreferences>(DEFAULT_PREFS);
+  const profileRef = useRef<CharacterProfile | null>(null);
+
+  useEffect(() => {
+    prefsRef.current = prefs;
+  }, [prefs]);
+
+  useEffect(() => {
+    profileRef.current = characterProfile;
+  }, [characterProfile]);
+
+  const updatePrefs = useCallback(async (next: AppPreferences) => {
+    setPrefs(next);
+    prefsRef.current = next;
+    await savePreferences(next);
+  }, []);
+
+  const syncArmoryProfile = useCallback(
+    async (
+      targetPrefs: AppPreferences,
+      opts?: { forceRefresh?: boolean; silent?: boolean }
+    ) => {
+      const proxyUrl = (targetPrefs.armoryProxyUrl || '').trim();
+      const charName = (targetPrefs.memory.characterName || '').trim();
+      const region = (targetPrefs.memory.region || 'US').trim();
+      const ruleset = (targetPrefs.memory.ruleset || '').trim();
+      if (!proxyUrl || !charName || !charName.includes(' ')) {
+        if (!opts?.silent) {
+          setArmoryError('Enter Character Name (First Last) and Armory Proxy URL in Settings.');
+        }
+        return;
+      }
+
+      setSyncingArmory(true);
+      if (!opts?.silent) {
+        setArmoryError('');
+        setArmoryStatus('Syncing from WoW: Forever Armory...');
+      }
+
+      try {
+        const fetched = await fetchCharacterProfile(proxyUrl, region, charName, {
+          ruleset,
+          proxyKey: targetPrefs.armoryProxyKey,
+          forceRefresh: opts?.forceRefresh,
+        });
+        setCharacterProfile(fetched);
+        profileRef.current = fetched;
+        const mergedMemory = applyProfileToMemory(fetched, prefsRef.current.memory);
+        await updatePrefs({ ...prefsRef.current, memory: mergedMemory });
+        setArmoryError('');
+        if (!opts?.silent) {
+          setArmoryStatus(
+            `Synced ${fetched.fullName} (Lv.${fetched.level} ${fetched.race || ''} ${fetched.charClass || ''})`
+          );
+        }
+      } catch (err: any) {
+        const msg = err?.message || 'Could not sync WoW: Forever Armory.';
+        if (!opts?.silent) {
+          setArmoryError(msg);
+          setArmoryStatus(msg);
+        }
+      } finally {
+        setSyncingArmory(false);
+      }
+    },
+    [updatePrefs]
+  );
 
   useEffect(() => {
     (async () => {
-      const [storedKey, storedPrefs] = await Promise.all([
+      const [storedKey, storedPrefs, cachedProfile] = await Promise.all([
         loadStoredApiKey(),
         loadPreferences(),
+        loadCachedCharacterProfile(),
       ]);
       setApiKey(storedKey);
       setPrefs(storedPrefs);
+      prefsRef.current = storedPrefs;
+      if (cachedProfile) {
+        setCharacterProfile(cachedProfile);
+        profileRef.current = cachedProfile;
+      }
       setAuthLoaded(true);
+
+      if (
+        storedPrefs.armoryProxyUrl?.trim() &&
+        storedPrefs.memory.characterName?.trim() &&
+        isProfileStale(cachedProfile)
+      ) {
+        syncArmoryProfile(storedPrefs, { silent: true });
+      }
     })();
-  }, []);
-  const updatePrefs = async (next: AppPreferences) => {
-    setPrefs(next);
-    await savePreferences(next);
-  };
+  }, [syncArmoryProfile]);
 
   const handleConnectGoogle = async () => {
     const cleaned = keyDraft.trim();
@@ -87,6 +192,8 @@ function CompanionScreen() {
 
   const handleDisconnect = async () => {
     await clearStoredApiKey();
+    await saveCachedCharacterProfile(null);
+    setCharacterProfile(null);
     setApiKey('');
     setKeyDraft('');
     setMessages([]);
@@ -102,7 +209,13 @@ function CompanionScreen() {
     setInput('');
     setLoading(true);
     try {
-      const result = await runAgentTurn(apiKey, prefs, updatedHistory, updatePrefs);
+      const result = await runAgentTurn(
+        apiKey,
+        prefsRef.current,
+        updatedHistory,
+        updatePrefs,
+        profileRef.current
+      );
       setMessages((prev) => [
         ...prev,
         {
@@ -114,6 +227,15 @@ function CompanionScreen() {
           auctionCard: result.auctionCard,
         },
       ]);
+
+      // Background refresh during active session if snapshot is stale (>15 min)
+      if (
+        prefsRef.current.armoryProxyUrl?.trim() &&
+        prefsRef.current.memory.characterName?.trim() &&
+        isProfileStale(profileRef.current)
+      ) {
+        syncArmoryProfile(prefsRef.current, { silent: true });
+      }
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
@@ -123,6 +245,7 @@ function CompanionScreen() {
       setLoading(false);
     }
   };
+
   if (!authLoaded) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -186,6 +309,13 @@ function CompanionScreen() {
     : [
         { id: 'low', label: 'Low' }, { id: 'medium', label: 'Med' }, { id: 'high', label: 'High' },
       ];
+
+  const headerTitle = formatHeaderTitle(prefs.memory, characterProfile);
+  const headerSub = formatHeaderSub(prefs.memory, characterProfile);
+  const headerLevel = characterProfile?.level
+    ? String(characterProfile.level)
+    : prefs.memory.level || '?';
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
@@ -193,9 +323,34 @@ function CompanionScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={styles.header}>
-          <Text style={styles.headerText} numberOfLines={1}>
-            {formatHeaderSummary(prefs.memory)}
-          </Text>
+          <TouchableOpacity
+            style={styles.headerCharBtn}
+            onPress={() => setCharacterSheetOpen(true)}
+            activeOpacity={0.75}
+          >
+            <View style={styles.avatarWrap}>
+              {characterProfile?.avatarUrl ? (
+                <Image source={{ uri: characterProfile.avatarUrl }} style={styles.avatarImg} />
+              ) : (
+                <View style={styles.avatarFallback}>
+                  <Text style={styles.avatarFallbackText}>
+                    {(headerTitle[0] || 'W').toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <View style={styles.avatarLevelBadge}>
+                <Text style={styles.avatarLevelText}>{headerLevel}</Text>
+              </View>
+            </View>
+            <View style={styles.headerCharInfo}>
+              <Text style={styles.headerCharName} numberOfLines={1}>
+                {headerTitle}
+              </Text>
+              <Text style={styles.headerCharSub} numberOfLines={1}>
+                {syncingArmory ? 'Syncing WoW: Forever Armory...' : headerSub}
+              </Text>
+            </View>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.memoryPill} onPress={() => setSettingsOpen(true)}>
             <Text style={styles.editBtn}>Settings</Text>
           </TouchableOpacity>
@@ -210,11 +365,11 @@ function CompanionScreen() {
         >
           {messages.length === 0 && (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>Ask anything or share your character details:</Text>
+              <Text style={styles.emptyTitle}>Ask anything about WoW: Forever:</Text>
               {[
                 'Where can I get spices in Darnassus?',
                 'Give me a Gnomeregan dungeon guide',
-                "I'm a Lv.30 Alliance Night Elf Resto Druid on US PvP with Herbalism & Alchemy",
+                'Just hit ding 30! What BiS gear or quests should I chase next?',
                 'What should I focus on next for gold and leveling?',
               ].map((sample) => (
                 <TouchableOpacity key={sample} style={styles.chip} onPress={() => sendMessage(sample)}>
@@ -258,7 +413,7 @@ function CompanionScreen() {
         <View style={styles.inputBar}>
           <TextInput
             style={styles.chatInput}
-            placeholder="Ask about maps, vendors, AH, talents..."
+            placeholder="Ask about WoW: Forever maps, VC, BiS, AH, talents..."
             placeholderTextColor="#777"
             value={input}
             onChangeText={setInput}
@@ -269,11 +424,21 @@ function CompanionScreen() {
         </View>
       </KeyboardAvoidingView>
 
+      <CharacterSheetModal
+        visible={characterSheetOpen}
+        profile={characterProfile}
+        memory={prefs.memory}
+        syncing={syncingArmory}
+        syncError={armoryError}
+        onRefresh={() => syncArmoryProfile(prefsRef.current, { forceRefresh: true })}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onClose={() => setCharacterSheetOpen(false)}
+      />
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
       <EntityTooltipModal
         entity={selectedEntity}
-        characterLevel={prefs.memory.level}
-        characterClass={prefs.memory.charClass}
+        characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}
+        characterClass={characterProfile?.charClass || prefs.memory.charClass}
         onClose={() => setSelectedEntity(null)}
       />
       <ModelPickerModal
@@ -292,11 +457,35 @@ function CompanionScreen() {
         visible={settingsOpen}
         apiKey={apiKey}
         memory={prefs.memory}
+        armoryProxyUrl={prefs.armoryProxyUrl}
+        armoryProxyKey={prefs.armoryProxyKey}
+        syncingArmory={syncingArmory}
+        armoryStatus={armoryStatus}
         onClose={() => setSettingsOpen(false)}
         onDisconnect={handleDisconnect}
-        onSaveMemory={async (nextMemory) => {
-          await updatePrefs({ ...prefs, memory: nextMemory });
+        onSaveMemory={async (nextMemory, nextProxyUrl, nextProxyKey) => {
+          await updatePrefs({
+            ...prefs,
+            memory: nextMemory,
+            armoryProxyUrl: nextProxyUrl ?? prefs.armoryProxyUrl,
+            armoryProxyKey: nextProxyKey ?? prefs.armoryProxyKey,
+          });
           setSettingsOpen(false);
+        }}
+        onSyncArmory={async (characterName, region, ruleset, proxyUrl, proxyKey) => {
+          const nextPrefs: AppPreferences = {
+            ...prefsRef.current,
+            armoryProxyUrl: proxyUrl,
+            armoryProxyKey: proxyKey,
+            memory: {
+              ...prefsRef.current.memory,
+              characterName,
+              region,
+              ruleset,
+            },
+          };
+          await updatePrefs(nextPrefs);
+          await syncArmoryProfile(nextPrefs, { forceRefresh: true });
         }}
       />
     </SafeAreaView>

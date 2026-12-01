@@ -1,0 +1,221 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { CharacterMemory, CharacterProfile } from './types';
+
+const ARMORY_PROFILE_CACHE_KEY = 'wow_forever_character_profile_v1';
+export const ARMORY_STALE_MS = 15 * 60 * 1000;
+
+export const FOREVER_REGIONS = ['US', 'EU', 'KR', 'TW'] as const;
+export const FOREVER_RULESETS = ['Normal', 'PvP', 'RP', 'RP-PvP', 'Hardcore'] as const;
+
+export function buildCharacterSlug(fullName: string): string {
+  return fullName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s'-]/g, '')
+    .replace(/'/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export async function loadCachedCharacterProfile(): Promise<CharacterProfile | null> {
+  try {
+    const raw = await AsyncStorage.getItem(ARMORY_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CharacterProfile;
+    if (parsed && parsed.slug && parsed.fullName) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+export async function saveCachedCharacterProfile(profile: CharacterProfile | null): Promise<void> {
+  try {
+    if (!profile) {
+      await AsyncStorage.removeItem(ARMORY_PROFILE_CACHE_KEY);
+    } else {
+      await AsyncStorage.setItem(ARMORY_PROFILE_CACHE_KEY, JSON.stringify(profile));
+    }
+  } catch {}
+}
+
+export function isProfileStale(
+  profile: CharacterProfile | null,
+  maxAgeMs = ARMORY_STALE_MS
+): boolean {
+  if (!profile || !profile.fetchedAt) return true;
+  return Date.now() - profile.fetchedAt > maxAgeMs;
+}
+
+export async function fetchCharacterProfile(
+  proxyUrl: string,
+  region: string,
+  fullName: string,
+  options?: { ruleset?: string; proxyKey?: string; forceRefresh?: boolean }
+): Promise<CharacterProfile> {
+  const base = proxyUrl.trim().replace(/\/+$/, '');
+  if (!base) {
+    throw new Error('Set your WoW: Forever Armory Proxy URL in Settings first.');
+  }
+
+  const slug = buildCharacterSlug(fullName);
+  if (!slug || !slug.includes('-')) {
+    throw new Error('Enter your full WoW: Forever character name (First and Last, e.g. "Tamsin Oakhollow").');
+  }
+
+  const normRegion = (region || 'US').trim().toLowerCase();
+  const params = new URLSearchParams({
+    region: normRegion,
+    slug,
+  });
+  if (options?.ruleset?.trim()) {
+    params.set('ruleset', options.ruleset.trim());
+  }
+  if (options?.forceRefresh) {
+    params.set('refresh', '1');
+  }
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options?.proxyKey?.trim()) {
+    headers['X-Proxy-Key'] = options.proxyKey.trim();
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+
+  try {
+    const res = await fetch(`${base}/character?${params.toString()}`, {
+      headers,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Armory sync failed (HTTP ${res.status}).`);
+    }
+    const profile: CharacterProfile = {
+      slug: String(data.slug || slug),
+      name: String(data.name || fullName.split(/\s+/)[0] || fullName),
+      surname: typeof data.surname === 'string' ? data.surname : undefined,
+      fullName: String(data.fullName || fullName.trim()),
+      region: String(data.region || normRegion.toUpperCase()),
+      ruleset: typeof data.ruleset === 'string' ? data.ruleset : options?.ruleset || '',
+      faction: typeof data.faction === 'string' ? data.faction : undefined,
+      race: typeof data.race === 'string' ? data.race : undefined,
+      charClass: typeof data.charClass === 'string' ? data.charClass : undefined,
+      spec: typeof data.spec === 'string' ? data.spec : undefined,
+      talentSplit: typeof data.talentSplit === 'string' ? data.talentSplit : undefined,
+      level: Number(data.level || 0),
+      averageItemLevel: typeof data.averageItemLevel === 'number' ? data.averageItemLevel : undefined,
+      equippedItemLevel: typeof data.equippedItemLevel === 'number' ? data.equippedItemLevel : undefined,
+      guildName: typeof data.guildName === 'string' ? data.guildName : undefined,
+      avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+      insetUrl: typeof data.insetUrl === 'string' ? data.insetUrl : undefined,
+      mainRenderUrl: typeof data.mainRenderUrl === 'string' ? data.mainRenderUrl : undefined,
+      equipment: Array.isArray(data.equipment) ? data.equipment : [],
+      stats: data.stats && typeof data.stats === 'object' ? data.stats : undefined,
+      talentTrees: Array.isArray(data.talentTrees) ? data.talentTrees : [],
+      professions: Array.isArray(data.professions) ? data.professions : [],
+      reputations: Array.isArray(data.reputations) ? data.reputations : [],
+      fetchedAt: Number(data.fetchedAt || Date.now()),
+    };
+
+    await saveCachedCharacterProfile(profile);
+    return profile;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function applyProfileToMemory(
+  profile: CharacterProfile,
+  current: CharacterMemory
+): CharacterMemory {
+  const profNames = profile.professions.map((p) => p.name).filter(Boolean);
+  return {
+    ...current,
+    characterName: profile.fullName || current.characterName,
+    faction: profile.faction || current.faction,
+    race: profile.race || current.race,
+    charClass: profile.charClass || current.charClass,
+    spec: profile.spec || current.spec,
+    level: profile.level > 0 ? String(profile.level) : current.level,
+    region: profile.region || current.region,
+    ruleset: profile.ruleset || current.ruleset,
+    professions: profNames.length > 0 ? profNames : current.professions,
+  };
+}
+
+export function summarizeProfileForPrompt(profile: CharacterProfile | null): string {
+  if (!profile) return 'No live Armory snapshot synced yet.';
+
+  const lines: string[] = [];
+  const header = [
+    profile.fullName,
+    profile.level ? `Lv.${profile.level}` : '',
+    profile.faction,
+    profile.race,
+    profile.spec,
+    profile.charClass,
+    profile.region && profile.ruleset ? `(${profile.region} ${profile.ruleset})` : profile.region,
+    profile.guildName ? `<${profile.guildName}>` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  lines.push(`Character: ${header}`);
+
+  if (profile.talentSplit) {
+    const trees = profile.talentTrees.map((t) => `${t.name} ${t.points}`).join(' / ');
+    lines.push(`Talents (${profile.talentSplit}): ${trees}`);
+  }
+
+  if (profile.professions.length > 0) {
+    const profs = profile.professions
+      .map((p) => `${p.name} ${p.skillPoints}/${p.maxSkillPoints}`)
+      .join(', ');
+    lines.push(`Professions: ${profs}`);
+  }
+
+  if (profile.stats) {
+    const s = profile.stats;
+    const statParts = [
+      s.health ? `HP ${s.health}` : '',
+      s.power ? `${s.powerType || 'Power'} ${s.power}` : '',
+      s.stamina ? `Sta ${s.stamina}` : '',
+      s.intellect ? `Int ${s.intellect}` : '',
+      s.spirit ? `Spi ${s.spirit}` : '',
+      s.strength ? `Str ${s.strength}` : '',
+      s.agility ? `Agi ${s.agility}` : '',
+      s.armor ? `Armor ${s.armor}` : '',
+      s.spellPower ? `SP ${s.spellPower}` : '',
+      s.attackPower ? `AP ${s.attackPower}` : '',
+      s.spellCrit ? `SpellCrit ${s.spellCrit}%` : '',
+      s.meleeCrit ? `MeleeCrit ${s.meleeCrit}%` : '',
+    ].filter(Boolean);
+    if (statParts.length > 0) {
+      lines.push(`Stats: ${statParts.join(', ')}`);
+    }
+  }
+
+  if (profile.equipment.length > 0) {
+    const gearSummary = profile.equipment
+      .slice(0, 19)
+      .map((item) => `${item.slotName}: ${item.name}${item.itemLevel ? ` (iLvl ${item.itemLevel})` : ''}`)
+      .join('; ');
+    lines.push(
+      `Equipped Gear${profile.equippedItemLevel ? ` (Avg iLvl ${profile.equippedItemLevel})` : ''}: ${gearSummary}`
+    );
+  }
+
+  if (profile.reputations.length > 0) {
+    const topReps = profile.reputations
+      .slice(0, 8)
+      .map((r) => `${r.name}: ${r.standing} (${r.value}/${r.max})`)
+      .join(', ');
+    lines.push(`Notable Reputations: ${topReps}`);
+  }
+
+  return lines.join('\n');
+}

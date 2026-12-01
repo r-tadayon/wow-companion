@@ -2,6 +2,7 @@ import { buildSystemPrompt, executeToolCall, GEMINI_TOOLS } from './tools';
 import {
   AppPreferences,
   AuctionCardData,
+  CharacterProfile,
   ChatMessage,
   EffortLevel,
   MapCardData,
@@ -23,7 +24,8 @@ export async function runAgentTurn(
   apiKey: string,
   prefs: AppPreferences,
   history: ChatMessage[],
-  onMemoryUpdated: (nextPrefs: AppPreferences) => Promise<void>
+  onMemoryUpdated: (nextPrefs: AppPreferences) => Promise<void>,
+  characterProfile?: CharacterProfile | null
 ): Promise<{
   reply: string;
   mapCard?: MapCardData;
@@ -46,7 +48,9 @@ export async function runAgentTurn(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: buildSystemPrompt(activePrefs.memory) }] },
+        systemInstruction: {
+          parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
+        },
         contents,
         tools: GEMINI_TOOLS,
         generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },

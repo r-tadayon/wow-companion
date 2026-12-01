@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+import { FOREVER_REGIONS, FOREVER_RULESETS } from './armory';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
 import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
@@ -150,36 +151,71 @@ export function ModelPickerModal({
 }
 
 export function SettingsModal({
-  visible, apiKey, memory, onSaveMemory, onDisconnect, onClose,
+  visible,
+  apiKey,
+  memory,
+  armoryProxyUrl,
+  armoryProxyKey,
+  syncingArmory,
+  armoryStatus,
+  onSaveMemory,
+  onSyncArmory,
+  onDisconnect,
+  onClose,
 }: {
-  visible: boolean; apiKey: string; memory: CharacterMemory;
-  onSaveMemory: (nextMemory: CharacterMemory) => void;
-  onDisconnect: () => void; onClose: () => void;
+  visible: boolean;
+  apiKey: string;
+  memory: CharacterMemory;
+  armoryProxyUrl?: string;
+  armoryProxyKey?: string;
+  syncingArmory?: boolean;
+  armoryStatus?: string;
+  onSaveMemory: (
+    nextMemory: CharacterMemory,
+    nextProxyUrl?: string,
+    nextProxyKey?: string
+  ) => void;
+  onSyncArmory: (
+    characterName: string,
+    region: string,
+    ruleset: string,
+    proxyUrl: string,
+    proxyKey: string
+  ) => Promise<void>;
+  onDisconnect: () => void;
+  onClose: () => void;
 }) {
   const [draft, setDraft] = useState<CharacterMemory>(memory);
   const [profInput, setProfInput] = useState('');
   const [goalsInput, setGoalsInput] = useState('');
+  const [proxyUrlDraft, setProxyUrlDraft] = useState(armoryProxyUrl || '');
+  const [proxyKeyDraft, setProxyKeyDraft] = useState(armoryProxyKey || '');
 
   useEffect(() => {
     if (visible) {
       setDraft(memory);
       setProfInput(memory.professions.join(', '));
       setGoalsInput(memory.goals.join(', '));
+      setProxyUrlDraft(armoryProxyUrl || '');
+      setProxyKeyDraft(armoryProxyKey || '');
     }
-  }, [visible, memory]);
+  }, [visible, memory, armoryProxyUrl, armoryProxyKey]);
 
   const maskedKey = apiKey.length > 8 ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : '••••••••';
+  const selectedRegion = (draft.region || 'US').toUpperCase();
+  const selectedRuleset = draft.ruleset || 'PvP';
+
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.modalHeader}>
-          <Text style={styles.title}>Settings & Memory</Text>
+          <Text style={styles.title}>Settings & Armory</Text>
           <TouchableOpacity style={styles.modalBtn} onPress={onClose}>
             <Text style={styles.editBtn}>Close</Text>
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
-          <Text style={styles.label}>Google Account Connection (Encrypted in Android Keystore)</Text>
+          <Text style={styles.label}>Google Account Connection (Encrypted on Device)</Text>
           <View style={styles.connectedBox}>
             <View>
               <Text style={styles.cardTitle}>Google AI Studio (Gemini)</Text>
@@ -189,7 +225,109 @@ export function SettingsModal({
               <Text style={styles.disconnectBtnText}>Disconnect</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.subtitle}>Companion updates memory in chat, or edit below.</Text>
+
+          <View style={styles.sectionCard}>
+            <Text style={styles.cardTitle}>WoW: Forever Auto-Sync (Armory)</Text>
+            <Text style={styles.subtitle}>
+              Enter your WoW: Forever First + Last name, region, ruleset, and Cloudflare Worker
+              Armory Proxy URL to automatically pull portrait, level, gear, stats, talents,
+              professions, and reputations.
+            </Text>
+
+            <Text style={styles.label}>Character Name (First Last)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g., Tamsin Oakhollow"
+              placeholderTextColor="#555"
+              autoCapitalize="words"
+              value={draft.characterName || ''}
+              onChangeText={(v) => setDraft({ ...draft, characterName: v })}
+            />
+
+            <Text style={styles.label}>Region</Text>
+            <View style={styles.pillRowWrap}>
+              {FOREVER_REGIONS.map((reg) => {
+                const active = selectedRegion === reg;
+                return (
+                  <TouchableOpacity
+                    key={reg}
+                    style={[styles.selectChip, active && styles.selectChipActive]}
+                    onPress={() => setDraft({ ...draft, region: reg })}
+                  >
+                    <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>
+                      {reg}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.label}>Ruleset</Text>
+            <View style={styles.pillRowWrap}>
+              {FOREVER_RULESETS.map((rs) => {
+                const active = selectedRuleset.toLowerCase() === rs.toLowerCase();
+                return (
+                  <TouchableOpacity
+                    key={rs}
+                    style={[styles.selectChip, active && styles.selectChipActive]}
+                    onPress={() => setDraft({ ...draft, ruleset: rs })}
+                  >
+                    <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>
+                      {rs}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.label}>Armory Proxy URL (Cloudflare Worker)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="https://wow-forever-armory-proxy.<you>.workers.dev"
+              placeholderTextColor="#555"
+              autoCapitalize="none"
+              autoCorrect={false}
+              value={proxyUrlDraft}
+              onChangeText={setProxyUrlDraft}
+            />
+
+            <Text style={styles.label}>Proxy API Key (Optional)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Leave blank if your Worker has no PROXY_API_KEY"
+              placeholderTextColor="#555"
+              secureTextEntry
+              autoCapitalize="none"
+              value={proxyKeyDraft}
+              onChangeText={setProxyKeyDraft}
+            />
+
+            {armoryStatus ? (
+              <Text style={styles.modalSub}>{armoryStatus}</Text>
+            ) : null}
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              disabled={Boolean(syncingArmory)}
+              onPress={() =>
+                onSyncArmory(
+                  (draft.characterName || '').trim(),
+                  selectedRegion,
+                  selectedRuleset,
+                  proxyUrlDraft.trim(),
+                  proxyKeyDraft.trim()
+                )
+              }
+            >
+              <Text style={styles.primaryBtnText}>
+                {syncingArmory ? 'Syncing from WoW: Forever Armory...' : 'Save & Sync Character Now'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={styles.subtitle}>
+            Manual overrides & preferences (auto-filled when Armory sync is connected):
+          </Text>
           <View style={styles.row}>
             <View style={styles.halfCol}>
               <Text style={styles.label}>Faction</Text>
@@ -216,21 +354,39 @@ export function SettingsModal({
               <TextInput style={styles.input} keyboardType="numeric" placeholder="e.g., 30" placeholderTextColor="#555" value={draft.level} onChangeText={(v) => setDraft({ ...draft, level: v })} />
             </View>
             <View style={styles.halfCol}>
-              <Text style={styles.label}>Region & Ruleset</Text>
-              <TextInput style={styles.input} placeholder="e.g., US / PvP" placeholderTextColor="#555" value={[draft.region, draft.ruleset].filter(Boolean).join(' ')} onChangeText={(v) => { const [reg = '', rul = ''] = v.split(/\s+/); setDraft({ ...draft, region: reg, ruleset: rul }); }} />
+              <Text style={styles.label}>Playstyle</Text>
+              <TextInput style={styles.input} placeholder="e.g., Dungeon healing" placeholderTextColor="#555" value={draft.playstyle} onChangeText={(v) => setDraft({ ...draft, playstyle: v })} />
             </View>
           </View>
           <Text style={styles.label}>Professions (comma-separated)</Text>
           <TextInput style={styles.input} placeholder="e.g., Herbalism, Alchemy, Cooking" placeholderTextColor="#555" value={profInput} onChangeText={setProfInput} />
-          <Text style={styles.label}>Playstyle</Text>
-          <TextInput style={styles.input} placeholder="e.g., Solo questing, dungeon healing" placeholderTextColor="#555" value={draft.playstyle} onChangeText={(v) => setDraft({ ...draft, playstyle: v })} />
           <Text style={styles.label}>Current Goals (comma-separated)</Text>
           <TextInput style={styles.input} placeholder="e.g., Hit 40 for mount, Level Cooking" placeholderTextColor="#555" value={goalsInput} onChangeText={setGoalsInput} />
           <TouchableOpacity
             style={styles.primaryBtn}
-            onPress={() => onSaveMemory({ ...draft, faction: draft.faction.trim(), race: draft.race.trim(), charClass: draft.charClass.trim(), spec: draft.spec.trim(), level: draft.level.trim(), region: draft.region.trim(), ruleset: draft.ruleset.trim(), professions: profInput.split(',').map((s) => s.trim()).filter(Boolean), playstyle: draft.playstyle.trim(), goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean), notes: draft.notes.trim() })}
+            onPress={() =>
+              onSaveMemory(
+                {
+                  ...draft,
+                  characterName: (draft.characterName || '').trim(),
+                  faction: draft.faction.trim(),
+                  race: draft.race.trim(),
+                  charClass: draft.charClass.trim(),
+                  spec: draft.spec.trim(),
+                  level: draft.level.trim(),
+                  region: selectedRegion,
+                  ruleset: selectedRuleset,
+                  professions: profInput.split(',').map((s) => s.trim()).filter(Boolean),
+                  playstyle: draft.playstyle.trim(),
+                  goals: goalsInput.split(',').map((s) => s.trim()).filter(Boolean),
+                  notes: draft.notes.trim(),
+                },
+                proxyUrlDraft.trim(),
+                proxyKeyDraft.trim()
+              )
+            }
           >
-            <Text style={styles.primaryBtnText}>Save Memory</Text>
+            <Text style={styles.primaryBtnText}>Save Settings</Text>
           </TouchableOpacity>
         </ScrollView>
       </SafeAreaView>
@@ -263,18 +419,18 @@ function parseTooltipHtml(html: string): string {
     .trim();
 }
 
-export function EntityTooltipModal({
+export function EntityTooltipCard({
   entity,
   characterLevel,
   characterClass,
   onClose,
 }: {
-  entity: EntityRef | null;
+  entity: EntityRef;
   characterLevel?: string;
   characterClass?: string;
   onClose: () => void;
 }) {
-  const [activeEntity, setActiveEntity] = useState<EntityRef | null>(entity);
+  const [activeEntity, setActiveEntity] = useState<EntityRef>(entity);
   const [rankLabel, setRankLabel] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [body, setBody] = useState('');
@@ -282,7 +438,6 @@ export function EntityTooltipModal({
   useEffect(() => {
     setActiveEntity(entity);
     setRankLabel(undefined);
-    if (!entity) return;
     let cancelled = false;
     setLoading(true);
     setBody('');
@@ -319,6 +474,7 @@ export function EntityTooltipModal({
           if (cancelled) return;
           if (resolved) {
             target = {
+              ...target,
               type: resolved.type,
               id: resolved.id,
               name: resolved.name,
@@ -338,18 +494,14 @@ export function EntityTooltipModal({
           if (cancelled) return;
           const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : cachedBody;
           if (data?.icon || data?.quality !== undefined) {
-            setActiveEntity((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    icon: data?.icon ? String(data.icon).toLowerCase() : prev.icon,
-                    quality:
-                      prev.type === 'item' && data?.quality !== undefined
-                        ? normalizeQualityName(data.quality)
-                        : prev.quality,
-                  }
-                : prev
-            );
+            setActiveEntity((prev) => ({
+              ...prev,
+              icon: data?.icon ? String(data.icon).toLowerCase() : prev.icon,
+              quality:
+                prev.type === 'item' && data?.quality !== undefined
+                  ? normalizeQualityName(data.quality)
+                  : prev.quality,
+            }));
           }
           setBody(cleaned || `${target.name} (Classic ID: ${target.id})`);
         } else {
@@ -371,59 +523,85 @@ export function EntityTooltipModal({
     return () => { cancelled = true; };
   }, [entity, characterLevel, characterClass]);
 
-  const shown = activeEntity || entity;
-  const titleColor = shown?.quality
-    ? QUALITY_TEXT_COLORS[shown.quality.toLowerCase()] || '#f5b041'
+  const titleColor = activeEntity.quality
+    ? QUALITY_TEXT_COLORS[activeEntity.quality.toLowerCase()] || '#f5b041'
     : '#60a5fa';
-  const hasNumericId = Boolean(shown?.id && shown.id !== '0');
-  const dbUrl = shown
-    ? hasNumericId
-      ? `https://www.wowhead.com/classic/${shown.type}=${shown.id}`
-      : `https://www.wowhead.com/classic/search?q=${encodeURIComponent(shown.name)}`
-    : '';
+  const hasNumericId = Boolean(activeEntity.id && activeEntity.id !== '0');
+  const dbUrl = hasNumericId
+    ? `https://www.wowhead.com/classic/${activeEntity.type}=${activeEntity.id}`
+    : `https://www.wowhead.com/classic/search?q=${encodeURIComponent(activeEntity.name)}`;
+  const iconUri = activeEntity.iconUrl || getIconUrl(activeEntity.icon);
 
   return (
-    <Modal visible={shown !== null} transparent animationType="fade" onRequestClose={onClose}>
+    <Pressable style={[styles.tooltipCard, { borderColor: titleColor }]} onPress={() => {}}>
+      <View style={styles.tooltipHeader}>
+        <Image
+          source={{ uri: iconUri }}
+          style={[styles.tooltipIconLarge, { borderColor: titleColor }]}
+        />
+        <View style={styles.flex}>
+          <Text style={[styles.tooltipTitle, { color: titleColor }]}>{activeEntity.name}</Text>
+          <Text style={styles.tooltipMeta}>
+            {activeEntity.type === 'spell'
+              ? rankLabel || 'Classic Spell / Ability'
+              : `Classic Item (${activeEntity.quality || 'item'})`}
+            {hasNumericId ? ` • ID ${activeEntity.id}` : ''}
+          </Text>
+        </View>
+      </View>
+      {activeEntity.enchantments && activeEntity.enchantments.length > 0 ? (
+        <View style={{ gap: 2 }}>
+          {activeEntity.enchantments.map((ench, idx) => (
+            <Text key={`ench-${idx}`} style={styles.tooltipEnchant}>
+              {ench}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {loading ? (
+        <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />
+      ) : (
+        <ScrollView style={{ maxHeight: 280 }}>
+          <Text style={styles.tooltipBody}>{body}</Text>
+        </ScrollView>
+      )}
+      <View style={styles.tooltipActions}>
+        <TouchableOpacity
+          style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
+          onPress={() => Linking.openURL(dbUrl)}
+        >
+          <Text style={styles.editBtn}>Open Classic DB ↗</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.modalBtn, styles.closeBtn]} onPress={onClose}>
+          <Text style={styles.closeBtnText}>Close</Text>
+        </TouchableOpacity>
+      </View>
+    </Pressable>
+  );
+}
+
+export function EntityTooltipModal({
+  entity,
+  characterLevel,
+  characterClass,
+  onClose,
+}: {
+  entity: EntityRef | null;
+  characterLevel?: string;
+  characterClass?: string;
+  onClose: () => void;
+}) {
+  return (
+    <Modal visible={entity !== null} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.tooltipBackdrop} onPress={onClose}>
-        <Pressable style={[styles.tooltipCard, { borderColor: titleColor }]} onPress={() => {}}>
-          {shown && (
-            <>
-              <View style={styles.tooltipHeader}>
-                <Image
-                  source={{ uri: getIconUrl(shown.icon) }}
-                  style={[styles.tooltipIconLarge, { borderColor: titleColor }]}
-                />
-                <View style={styles.flex}>
-                  <Text style={[styles.tooltipTitle, { color: titleColor }]}>{shown.name}</Text>
-                  <Text style={styles.tooltipMeta}>
-                    {shown.type === 'spell'
-                      ? rankLabel || 'Classic Spell / Ability'
-                      : `Classic Item (${shown.quality || 'item'})`}
-                    {hasNumericId ? ` • ID ${shown.id}` : ''}
-                  </Text>
-                </View>
-              </View>
-              {loading ? (
-                <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />
-              ) : (
-                <ScrollView style={{ maxHeight: 280 }}>
-                  <Text style={styles.tooltipBody}>{body}</Text>
-                </ScrollView>
-              )}
-              <View style={styles.tooltipActions}>
-                <TouchableOpacity
-                  style={[styles.modalBtn, styles.flex, { alignItems: 'center' }]}
-                  onPress={() => Linking.openURL(dbUrl)}
-                >
-                  <Text style={styles.editBtn}>Open Classic DB ↗</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.modalBtn, styles.closeBtn]} onPress={onClose}>
-                  <Text style={styles.closeBtnText}>Close</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          )}
-        </Pressable>
+        {entity && (
+          <EntityTooltipCard
+            entity={entity}
+            characterLevel={characterLevel}
+            characterClass={characterClass}
+            onClose={onClose}
+          />
+        )}
       </Pressable>
     </Modal>
   );

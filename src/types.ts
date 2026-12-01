@@ -9,6 +9,7 @@ export type ModelOption = {
 };
 
 export type CharacterMemory = {
+  characterName?: string;
   faction: string;
   race: string;
   charClass: string;
@@ -22,11 +23,104 @@ export type CharacterMemory = {
   notes: string;
 };
 
+export type EquippedItem = {
+  slotType: string;
+  slotName: string;
+  itemId: number;
+  name: string;
+  quality: string;
+  itemLevel?: number;
+  iconUrl?: string;
+  enchantments?: string[];
+  stats?: string[];
+};
+
+export type CharacterStats = {
+  health?: number;
+  power?: number;
+  powerType?: string;
+  strength?: number;
+  agility?: number;
+  intellect?: number;
+  stamina?: number;
+  spirit?: number;
+  armor?: number;
+  attackPower?: number;
+  spellPower?: number;
+  meleeCrit?: number;
+  spellCrit?: number;
+  dodge?: number;
+  parry?: number;
+  block?: number;
+};
+
+export type TalentNode = {
+  id: number;
+  name: string;
+  rank: number;
+  spellId?: number;
+  description?: string;
+};
+
+export type TalentTree = {
+  name: string;
+  points: number;
+  talents: TalentNode[];
+};
+
+export type ProfessionEntry = {
+  name: string;
+  category: 'primary' | 'secondary';
+  skillPoints: number;
+  maxSkillPoints: number;
+  tierName?: string;
+  recipeCount?: number;
+};
+
+export type ReputationEntry = {
+  id: number;
+  name: string;
+  standing: string;
+  tier: number;
+  value: number;
+  max: number;
+  raw: number;
+};
+
+export type CharacterProfile = {
+  slug: string;
+  name: string;
+  surname?: string;
+  fullName: string;
+  region: string;
+  ruleset?: string;
+  faction?: string;
+  race?: string;
+  charClass?: string;
+  spec?: string;
+  talentSplit?: string;
+  level: number;
+  averageItemLevel?: number;
+  equippedItemLevel?: number;
+  guildName?: string;
+  avatarUrl?: string;
+  insetUrl?: string;
+  mainRenderUrl?: string;
+  equipment: EquippedItem[];
+  stats?: CharacterStats;
+  talentTrees: TalentTree[];
+  professions: ProfessionEntry[];
+  reputations: ReputationEntry[];
+  fetchedAt: number;
+};
+
 export type AppPreferences = {
   modelId: string;
   effort: EffortLevel;
   availableModels: ModelOption[];
   memory: CharacterMemory;
+  armoryProxyUrl?: string;
+  armoryProxyKey?: string;
 };
 
 export type EntityRef = {
@@ -34,7 +128,9 @@ export type EntityRef = {
   id: string;
   name: string;
   icon: string;
+  iconUrl?: string;
   quality?: string;
+  enchantments?: string[];
 };
 
 export type MapCardData = {
