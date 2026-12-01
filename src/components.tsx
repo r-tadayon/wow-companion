@@ -6,9 +6,19 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { FOREVER_REGIONS, FOREVER_RULESETS } from './armory';
+import { VisualGearPaperDoll } from './gearPaperDoll';
 import { getIconUrl } from './markdown';
 import { buildInlineMapCleanupJs, styles } from './styles';
-import { CharacterMemory, ChatMessage, EntityRef, MapCardData, ModelOption } from './types';
+import { VisualTalentTree } from './talentTree';
+import {
+  CharacterMemory,
+  ChatMessage,
+  EntityRef,
+  GearLoadoutCardData,
+  MapCardData,
+  ModelOption,
+  TalentCardData,
+} from './types';
 import {
   CLASSIC_DB_USER_AGENT,
   normalizeQualityName,
@@ -19,9 +29,15 @@ import {
 export function MessageCards({
   message,
   onExpandMap,
+  onExpandTalent,
+  onExpandGear,
+  onSelectEntity,
 }: {
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
+  onExpandTalent?: (talent: TalentCardData) => void;
+  onExpandGear?: (gear: GearLoadoutCardData) => void;
+  onSelectEntity?: (entity: EntityRef) => void;
 }) {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const mapHeight = Math.round(Math.min(480, Math.max(255, Math.min((winWidth - 48) * 0.82, winHeight * 0.36))));
@@ -64,13 +80,58 @@ export function MessageCards({
       {message.talentCard && (
         <View style={styles.card}>
           <View style={styles.cardHeaderRow}>
-            <Text style={styles.cardTitle}>{message.talentCard.charClass}: {message.talentCard.title}</Text>
+            <Text style={styles.cardTitle}>
+              {message.talentCard.charClass}: {message.talentCard.title}
+            </Text>
             <Text style={styles.badge}>{message.talentCard.split}</Text>
           </View>
-          <Text style={styles.cardSub}>{message.talentCard.notes}</Text>
+          {message.talentCard.notes ? (
+            <Text style={styles.cardSub}>{message.talentCard.notes}</Text>
+          ) : null}
+          {message.talentCard.trees && message.talentCard.trees.length > 0 ? (
+            <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
+              <VisualTalentTree
+                trees={message.talentCard.trees}
+                plannerMode={message.talentCard.mode}
+                compact
+                onSelectTalent={(entity) => onSelectEntity?.(entity)}
+                onExpand={onExpandTalent ? () => onExpandTalent(message.talentCard!) : undefined}
+              />
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.linkBtn} onPress={() => Linking.openURL(message.talentCard!.url)}>
-            <Text style={styles.linkBtnText}>Open WoW Forever Talent Calculator</Text>
+            <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
           </TouchableOpacity>
+        </View>
+      )}
+      {message.gearCard && (
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>{message.gearCard.title}</Text>
+            {message.gearCard.targetLevel ? (
+              <Text style={styles.badge}>Lv.{message.gearCard.targetLevel}</Text>
+            ) : null}
+          </View>
+          {message.gearCard.notes ? (
+            <Text style={styles.cardSub}>{message.gearCard.notes}</Text>
+          ) : null}
+          <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
+            <VisualGearPaperDoll
+              items={message.gearCard.items}
+              renderUrl={message.gearCard.characterRenderUrl}
+              topBadges={[
+                `${message.gearCard.items.filter((i) => i.isPlanned).length} Upgrades`,
+              ]}
+              footerHint="Cyan dot = upgrade • Tap slot"
+              compact
+              onSelectItem={(entity) => onSelectEntity?.(entity)}
+            />
+          </View>
+          {onExpandGear ? (
+            <TouchableOpacity style={styles.linkBtn} onPress={() => onExpandGear(message.gearCard!)}>
+              <Text style={styles.linkBtnText}>Expand Full Gear Checklist & Sources ↗</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       )}
       {message.auctionCard && (

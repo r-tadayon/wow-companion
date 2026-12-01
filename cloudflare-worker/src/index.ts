@@ -259,13 +259,17 @@ function unwrapAstroProp(v: any): any {
 type ForeverTreeTemplate = {
   name: string;
   icon: string;
+  iconUrl: string;
+  backgroundUrl?: string;
   talents: {
-    id: string;
+    nodeKey: string;
     name: string;
     row: number;
     col: number;
     maxRank: number;
     icon: string;
+    iconUrl: string;
+    prerequisite?: string;
     ranks: { rank: number; text: string }[];
   }[];
 };
@@ -277,7 +281,7 @@ async function fetchForeverClassTalentLayout(
   const slug = charClass.trim().toLowerCase().replace(/[^a-z]/g, '');
   if (!slug) return null;
 
-  const cacheUrl = `https://wowforevertalent.com/__edge_cache/layout/${slug}`;
+  const cacheUrl = `https://wowforevertalent.com/__edge_cache/layout/v3/${slug}`;
   const cacheReq = new Request(cacheUrl, { method: 'GET' });
   const edgeCache = caches.default;
 
@@ -307,26 +311,37 @@ async function fetchForeverClassTalentLayout(
     const rawTrees: any[] = unwrapped?.viewClass?.trees || unwrapped?.gameClass?.trees || [];
     if (!Array.isArray(rawTrees) || rawTrees.length === 0) return null;
 
-    const trees: ForeverTreeTemplate[] = rawTrees.map((tr) => ({
-      name: String(tr?.name || 'Tree'),
-      icon: String(tr?.icon || 'inv_misc_questionmark').toLowerCase(),
-      talents: Array.isArray(tr?.talents)
-        ? tr.talents.map((t: any) => ({
-            id: String(t?.id || ''),
-            name: String(t?.name || ''),
-            row: Number(t?.row || 1),
-            col: Number(t?.col || 1),
-            maxRank: Number(t?.maxRank || 1),
-            icon: String(t?.icon || 'inv_misc_questionmark').toLowerCase(),
-            ranks: Array.isArray(t?.ranks)
-              ? t.ranks.map((r: any) => ({
-                  rank: Number(r?.rank || 1),
-                  text: String(r?.text || ''),
-                }))
-              : [],
-          }))
-        : [],
-    }));
+    const trees: ForeverTreeTemplate[] = rawTrees.map((tr) => {
+      const treeIcon = String(tr?.icon || 'inv_misc_questionmark').toLowerCase();
+      const bgId = tr?.background !== undefined && tr?.background !== null ? String(tr.background).trim() : '';
+      return {
+        name: String(tr?.name || 'Tree'),
+        icon: treeIcon,
+        iconUrl: `https://wowforevertalent.com/assets/icons/${treeIcon}.jpg`,
+        backgroundUrl: bgId ? `https://wowforevertalent.com/assets/bg/${bgId}.jpg` : undefined,
+        talents: Array.isArray(tr?.talents)
+          ? tr.talents.map((t: any) => {
+              const iconSlug = String(t?.icon || 'inv_misc_questionmark').toLowerCase();
+              return {
+                nodeKey: String(t?.id || `${t?.row || 1}-${t?.col || 1}`),
+                name: String(t?.name || ''),
+                row: Number(t?.row || 1),
+                col: Number(t?.col || 1),
+                maxRank: Number(t?.maxRank || 1),
+                icon: iconSlug,
+                iconUrl: `https://wowforevertalent.com/assets/icons/${iconSlug}.jpg`,
+                prerequisite: typeof t?.prerequisite === 'string' && t.prerequisite.trim() ? t.prerequisite.trim() : undefined,
+                ranks: Array.isArray(t?.ranks)
+                  ? t.ranks.map((r: any) => ({
+                      rank: Number(r?.rank || 1),
+                      text: String(r?.text || ''),
+                    }))
+                  : [],
+              };
+            })
+          : [],
+      };
+    });
 
     const cacheResp = new Response(JSON.stringify(trees), {
       headers: {
@@ -347,18 +362,24 @@ function parseTalents(specs: any, layoutTrees: ForeverTreeTemplate[] | null): {
   talentTrees: {
     name: string;
     icon?: string;
+    iconUrl?: string;
+    backgroundUrl?: string;
     points: number;
     talents: {
       id: number;
+      nodeKey?: string;
       name: string;
       rank: number;
       maxRank?: number;
       row?: number;
       col?: number;
       icon?: string;
+      iconUrl?: string;
+      prerequisite?: string;
       spellId?: number;
       description?: string;
       nextRankDescription?: string;
+      ranks?: { rank: number; text: string }[];
     }[];
   }[];
 } {
@@ -415,18 +436,24 @@ function parseTalents(specs: any, layoutTrees: ForeverTreeTemplate[] | null): {
   let talentTrees: {
     name: string;
     icon?: string;
+    iconUrl?: string;
+    backgroundUrl?: string;
     points: number;
     talents: {
       id: number;
+      nodeKey?: string;
       name: string;
       rank: number;
       maxRank?: number;
       row?: number;
       col?: number;
       icon?: string;
+      iconUrl?: string;
+      prerequisite?: string;
       spellId?: number;
       description?: string;
       nextRankDescription?: string;
+      ranks?: { rank: number; text: string }[];
     }[];
   }[];
 
@@ -451,21 +478,27 @@ function parseTalents(specs: any, layoutTrees: ForeverTreeTemplate[] | null): {
 
         return {
           id: alloc?.id || idx + 1,
+          nodeKey: tplNode.nodeKey,
           name: tplNode.name,
           rank,
           maxRank: tplNode.maxRank,
           row: tplNode.row,
           col: tplNode.col,
           icon: tplNode.icon,
+          iconUrl: tplNode.iconUrl,
+          prerequisite: tplNode.prerequisite,
           spellId: alloc?.spellId,
           description: currentRankText,
           nextRankDescription: nextRankText,
+          ranks: tplNode.ranks,
         };
       });
 
       return {
         name: tplTree.name,
         icon: tplTree.icon,
+        iconUrl: tplTree.iconUrl,
+        backgroundUrl: tplTree.backgroundUrl,
         points: spentSum,
         talents: nodes,
       };
@@ -589,9 +622,26 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'wow-forever-armory-proxy',
-        version: 2,
-        usage: '/character?region=us&name=Firstname+Surname',
+        version: 3,
+        usage: '/character?region=us&name=Firstname+Surname | /talents?class=druid',
       });
+    }
+
+    if (url.pathname === '/talents') {
+      const charClass = (url.searchParams.get('class') || '').trim();
+      if (!charClass) {
+        return jsonResponse({ error: 'Missing ?class= parameter (e.g. druid, warrior, mage).' }, 400);
+      }
+      const layout = await fetchForeverClassTalentLayout(charClass, ctx);
+      if (!layout) {
+        return jsonResponse({ error: `Could not load WoW: Forever talent layout for "${charClass}".` }, 404);
+      }
+      const { talentTrees } = parseTalents(null, layout);
+      return jsonResponse(
+        { charClass, talentTrees },
+        200,
+        { 'Cache-Control': 'public, max-age=86400' }
+      );
     }
 
     if (url.pathname !== '/character') {
@@ -624,7 +674,7 @@ export default {
 
     const forceRefresh = url.searchParams.get('refresh') === '1';
     const cacheTtl = Math.max(60, Number(env.CACHE_TTL_SECONDS || 600));
-    const cacheKeyUrl = new URL(url.origin + `/character/v2?region=${region}&slug=${slug}`);
+    const cacheKeyUrl = new URL(url.origin + `/character/v3?region=${region}&slug=${slug}`);
     const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
     const edgeCache = caches.default;
 

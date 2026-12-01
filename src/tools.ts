@@ -1,12 +1,18 @@
-import { summarizeProfileForPrompt } from './armory';
+import {
+  fetchClassTalentLayout,
+  mergePlannedTalentTrees,
+  summarizeProfileForPrompt,
+} from './armory';
 import {
   AuctionCardData,
   CharacterMemory,
   CharacterProfile,
+  EquippedItem,
+  GearLoadoutCardData,
   MapCardData,
   TalentCardData,
 } from './types';
-import { searchClassicDatabase } from './wowdb';
+import { resolveClassicEntity, searchClassicDatabase } from './wowdb';
 
 export const EMPTY_MEMORY: CharacterMemory = {
   characterName: '',
@@ -111,7 +117,8 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'show_talent_build',
-        description: 'Attach a WoW Forever talent build card.',
+        description:
+          'Render an interactive visual WoW: Forever talent tree card directly in chat (with spec tabs, tree artwork, dependency arrows, and clickable tooltips). Use mode="plan" to keep the player\'s existing synced talents and highlight recommended additions, or mode="respec" to show a full fresh build (e.g., PvP or off-spec).',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -119,8 +126,62 @@ export const GEMINI_TOOLS = [
             title: { type: 'STRING' },
             split: { type: 'STRING' },
             notes: { type: 'STRING' },
+            mode: {
+              type: 'STRING',
+              description: '"plan" to build on top of the player\'s current synced talents, or "respec" for a fresh build.',
+            },
+            allocations: {
+              type: 'ARRAY',
+              description: 'List of WoW: Forever talent names and target ranks to display on the visual tree.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  name: { type: 'STRING' },
+                  rank: { type: 'NUMBER' },
+                  tree: { type: 'STRING' },
+                },
+                required: ['name', 'rank'],
+              },
+            },
           },
-          required: ['charClass', 'title', 'split', 'notes'],
+          required: ['charClass', 'title', 'split', 'notes', 'allocations'],
+        },
+      },
+      {
+        name: 'show_gear_loadout',
+        description:
+          'Render an interactive visual Paper-Doll gear loadout preview directly in chat (overlaying recommended BiS or target-level upgrades onto the player\'s character with clickable tooltips and source checklist). Use whenever the user asks for BiS gear, target-level gear plans, dungeon/quest/profession gear sets, or gear comparisons.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING' },
+            targetLevel: { type: 'NUMBER' },
+            notes: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              description: 'Recommended items per equipment slot.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  slot: {
+                    type: 'STRING',
+                    description: 'HEAD, NECK, SHOULDER, BACK, CHEST, WRIST, HANDS, WAIST, LEGS, FEET, FINGER_1, FINGER_2, TRINKET_1, TRINKET_2, MAIN_HAND, OFF_HAND, or RANGED',
+                  },
+                  name: { type: 'STRING' },
+                  source: {
+                    type: 'STRING',
+                    description: 'Where to obtain it (e.g. "Scarlet Monastery Library • Arcanist Doan", "Leatherworking (210)", "Quest: Into the Scarlet Monastery")',
+                  },
+                  quality: {
+                    type: 'STRING',
+                    description: 'uncommon, rare, epic, common',
+                  },
+                },
+                required: ['slot', 'name', 'source'],
+              },
+            },
+          },
+          required: ['title', 'notes', 'items'],
         },
       },
       {
@@ -139,14 +200,70 @@ export const GEMINI_TOOLS = [
   },
 ];
 
+const SLOT_ALIAS_MAP: Record<string, { type: string; label: string }> = {
+  HEAD: { type: 'HEAD', label: 'Head' },
+  HELM: { type: 'HEAD', label: 'Head' },
+  NECK: { type: 'NECK', label: 'Neck' },
+  AMULET: { type: 'NECK', label: 'Neck' },
+  SHOULDER: { type: 'SHOULDER', label: 'Shoulder' },
+  SHOULDERS: { type: 'SHOULDER', label: 'Shoulder' },
+  BACK: { type: 'BACK', label: 'Back' },
+  CLOAK: { type: 'BACK', label: 'Back' },
+  CHEST: { type: 'CHEST', label: 'Chest' },
+  ROBE: { type: 'CHEST', label: 'Chest' },
+  WRIST: { type: 'WRIST', label: 'Wrist' },
+  WRISTS: { type: 'WRIST', label: 'Wrist' },
+  BRACERS: { type: 'WRIST', label: 'Wrist' },
+  HANDS: { type: 'HANDS', label: 'Hands' },
+  GLOVES: { type: 'HANDS', label: 'Hands' },
+  WAIST: { type: 'WAIST', label: 'Waist' },
+  BELT: { type: 'WAIST', label: 'Waist' },
+  LEGS: { type: 'LEGS', label: 'Legs' },
+  PANTS: { type: 'LEGS', label: 'Legs' },
+  FEET: { type: 'FEET', label: 'Feet' },
+  BOOTS: { type: 'FEET', label: 'Feet' },
+  FINGER_1: { type: 'FINGER_1', label: 'Ring 1' },
+  FINGER1: { type: 'FINGER_1', label: 'Ring 1' },
+  RING_1: { type: 'FINGER_1', label: 'Ring 1' },
+  RING1: { type: 'FINGER_1', label: 'Ring 1' },
+  FINGER_2: { type: 'FINGER_2', label: 'Ring 2' },
+  FINGER2: { type: 'FINGER_2', label: 'Ring 2' },
+  RING_2: { type: 'FINGER_2', label: 'Ring 2' },
+  RING2: { type: 'FINGER_2', label: 'Ring 2' },
+  TRINKET_1: { type: 'TRINKET_1', label: 'Trinket 1' },
+  TRINKET1: { type: 'TRINKET_1', label: 'Trinket 1' },
+  TRINKET_2: { type: 'TRINKET_2', label: 'Trinket 2' },
+  TRINKET2: { type: 'TRINKET_2', label: 'Trinket 2' },
+  MAIN_HAND: { type: 'MAIN_HAND', label: 'Main Hand' },
+  MAINHAND: { type: 'MAIN_HAND', label: 'Main Hand' },
+  WEAPON: { type: 'MAIN_HAND', label: 'Main Hand' },
+  TWO_HAND: { type: 'MAIN_HAND', label: 'Two-Hand' },
+  OFF_HAND: { type: 'OFF_HAND', label: 'Off Hand' },
+  OFFHAND: { type: 'OFF_HAND', label: 'Off Hand' },
+  SHIELD: { type: 'OFF_HAND', label: 'Off Hand' },
+  RANGED: { type: 'RANGED', label: 'Ranged' },
+  RELIC: { type: 'RANGED', label: 'Relic' },
+  IDOL: { type: 'RANGED', label: 'Idol' },
+  WAND: { type: 'RANGED', label: 'Wand' },
+  TOTEM: { type: 'RANGED', label: 'Totem' },
+  LIBRAM: { type: 'RANGED', label: 'Libram' },
+};
+
+function normalizeGearSlot(rawSlot: string): { type: string; label: string } {
+  const key = rawSlot.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  return SLOT_ALIAS_MAP[key] || { type: key || 'MAIN_HAND', label: rawSlot.trim() || 'Slot' };
+}
+
 export async function executeToolCall(
   name: string,
   args: Record<string, any>,
-  currentMemory: CharacterMemory
+  currentMemory: CharacterMemory,
+  characterProfile?: CharacterProfile | null
 ): Promise<{
   updatedMemory?: CharacterMemory;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;
+  gearCard?: GearLoadoutCardData;
   auctionCard?: AuctionCardData;
   toolOutput: Record<string, any>;
 }> {
@@ -205,15 +322,126 @@ export async function executeToolCall(
     return { mapCard, toolOutput: { displayed: true, url: mapCard.url, missingFields } };
   }
   if (name === 'show_talent_build') {
-    const charClass = String(args.charClass || currentMemory.charClass || 'Druid');
+    const charClass = String(
+      args.charClass || characterProfile?.charClass || currentMemory.charClass || 'Druid'
+    ).trim();
+    const mode: 'plan' | 'respec' =
+      String(args.mode || '').toLowerCase() === 'respec' ? 'respec' : 'plan';
+    const rawAllocs: { name: string; rank: number; tree?: string }[] = Array.isArray(args.allocations)
+      ? args.allocations
+          .filter((a: any) => a && typeof a.name === 'string' && a.name.trim())
+          .map((a: any) => ({
+            name: String(a.name).trim(),
+            rank: Number(a.rank || 1),
+            tree: typeof a.tree === 'string' ? a.tree.trim() : undefined,
+          }))
+      : [];
+
+    const sameClassAsProfile =
+      characterProfile?.charClass?.toLowerCase() === charClass.toLowerCase();
+    let baseTrees = await fetchClassTalentLayout(charClass);
+    if (baseTrees.length === 0 && sameClassAsProfile && characterProfile?.talentTrees?.length) {
+      baseTrees = characterProfile.talentTrees;
+    }
+
+    let trees = undefined;
+    let computedSplit = String(args.split || '0/0/51');
+    if (baseTrees.length > 0) {
+      const merged = mergePlannedTalentTrees(
+        baseTrees,
+        sameClassAsProfile ? characterProfile?.talentTrees : undefined,
+        rawAllocs,
+        mode
+      );
+      trees = merged.trees;
+      if (merged.split) computedSplit = merged.split;
+    }
+
     const talentCard: TalentCardData = {
       charClass,
-      title: String(args.title || 'Recommended Build'),
-      split: String(args.split || '0/0/51'),
+      title: String(args.title || 'Recommended WoW: Forever Build'),
+      split: computedSplit,
       notes: String(args.notes || ''),
-      url: `https://wowforevertalent.com/${charClass.toLowerCase()}`,
+      url: `https://wowforevertalent.com/${charClass.toLowerCase().replace(/[^a-z]/g, '')}`,
+      mode,
+      trees,
     };
-    return { talentCard, toolOutput: { displayed: true } };
+    return {
+      talentCard,
+      toolOutput: {
+        displayed: true,
+        computedSplit,
+        mode,
+        visualTreeRendered: Boolean(trees && trees.length > 0),
+        matchedAllocations: rawAllocs.length,
+      },
+    };
+  }
+  if (name === 'show_gear_loadout') {
+    const rawItems: any[] = Array.isArray(args.items) ? args.items : [];
+    const baseEquipment = new Map<string, EquippedItem>();
+    if (characterProfile?.equipment) {
+      for (const eq of characterProfile.equipment) {
+        baseEquipment.set(eq.slotType.toUpperCase(), { ...eq, isPlanned: false });
+      }
+    }
+
+    const resolvedPlanned = await Promise.all(
+      rawItems.slice(0, 18).map(async (entry) => {
+        const slot = normalizeGearSlot(String(entry?.slot || ''));
+        const itemName = String(entry?.name || '').trim();
+        if (!itemName) return null;
+        const source = String(entry?.source || '').trim();
+        const existing = baseEquipment.get(slot.type);
+        if (existing && existing.name.toLowerCase() === itemName.toLowerCase()) {
+          return {
+            ...existing,
+            source: source || 'Already Equipped',
+            isPlanned: false,
+          } as EquippedItem;
+        }
+        const resolved = await resolveClassicEntity('item', itemName);
+        const quality = String(resolved?.quality || entry?.quality || 'rare').toLowerCase();
+        const iconSlug = resolved?.icon || 'inv_misc_questionmark';
+        const item: EquippedItem = {
+          slotType: slot.type,
+          slotName: slot.label,
+          itemId: Number(resolved?.id || 0),
+          name: resolved?.name || itemName,
+          quality,
+          iconUrl: `https://wow.zamimg.com/images/wow/icons/medium/${iconSlug}.jpg`,
+          source: source || 'Recommended Upgrade',
+          isPlanned: true,
+        };
+        return item;
+      })
+    );
+
+    for (const item of resolvedPlanned) {
+      if (item) {
+        baseEquipment.set(item.slotType, item);
+      }
+    }
+
+    const gearCard: GearLoadoutCardData = {
+      title: String(args.title || 'Recommended Gear Loadout'),
+      targetLevel: typeof args.targetLevel === 'number' ? args.targetLevel : undefined,
+      notes: String(args.notes || ''),
+      items: Array.from(baseEquipment.values()),
+      characterRenderUrl:
+        characterProfile?.mainRenderUrl ||
+        characterProfile?.insetUrl ||
+        characterProfile?.avatarUrl,
+    };
+
+    return {
+      gearCard,
+      toolOutput: {
+        displayed: true,
+        slotsShown: gearCard.items.length,
+        plannedUpgrades: gearCard.items.filter((i) => i.isPlanned).length,
+      },
+    };
   }
   if (name === 'check_auction_price') {
     const itemName = String(args.itemName || 'Item');
@@ -253,11 +481,16 @@ CORE RULES:
    - Always call search_classic_db before answering questions about specific Classic quests, quest givers, pickup zones, faction availability, NPCs, or dungeon quest chains.
    - Use ONLY the verified quest givers, pickup zones, and faction filters returned by search_classic_db or prepare_dungeon_guide. Never guess pickup zones or mix up Alliance and Horde quests.
    - If a quest is only available to the opposite faction, exclude it or explicitly note it is unavailable to the player's faction.
-4. INLINE INTERACTIVE ENRICHMENT (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):
-   - Spells/Abilities: [[spell:<Spell Name>]] (example: [[spell:Regrowth]], [[spell:Abolish Poison]]). Do NOT include numeric IDs or icon filenames; the app resolves official Classic icons and level-matched highest-rank tooltips automatically.
-   - Items/Consumables/Loot: [[item:<Item Name>]] (example: [[item:Hydrocane]], [[item:Morning Glory Dew]]). Do NOT include numeric IDs, icon filenames, or quality tiers; the app resolves official Classic icons, quality colors, and tooltips automatically.
-   - Quest Starters, NPCs, Vendors & Entrances: [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
-   - Never wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
+4. INTERACTIVE VISUAL CARDS & PLANNERS (PROACTIVELY ATTACH IN CHAT):
+   - **Talent Planning / Spec Previews (show_talent_build):** Whenever the user asks how to spend remaining talent points, plan a build for a target level, or explore a different spec/PvP build, ALWAYS call show_talent_build with accurate WoW: Forever allocations ([{ name, rank, tree }]).
+     - Use mode="plan" when continuing from the user's current synced talents (keep their existing ranks and add new ones so the UI highlights their existing talents in gold and your additions in cyan +N).
+     - Use mode="respec" when proposing a fresh build or switching specs (e.g., PvP Feral respec).
+   - **BiS & Target-Level Gear Previews (show_gear_loadout):** Whenever the user asks for BiS gear, target-level gear (e.g., Lv.39 twink/leveling set), or profession + dungeon/quest gear loadouts, ALWAYS call show_gear_loadout with recommended items per slot and their exact source (respecting any constraints like no BoE rares/epics). The app overlays your picks onto their interactive Paper-Doll character display.
+   - **Inline Entity Tags (MANDATORY FOR SPELLS, ITEMS, AND LOCATIONS):**
+     - Spells/Abilities: [[spell:<Spell Name>]] (example: [[spell:Regrowth]], [[spell:Abolish Poison]]). Do NOT include numeric IDs or icon filenames; the app resolves official Classic icons and level-matched highest-rank tooltips automatically.
+     - Items/Consumables/Loot: [[item:<Item Name>]] (example: [[item:Hydrocane]], [[item:Morning Glory Dew]]). Do NOT include numeric IDs, icon filenames, or quality tiers; the app resolves official Classic icons, quality colors, and tooltips automatically.
+     - Quest Starters, NPCs, Vendors & Entrances: [[map:<uimapId>|<x>|<y>|<Zone Name>|<Marker Label>]]
+     - Never wrap [[spell:...]], [[item:...]], or [[map:...]] inside backticks or bold asterisks.
 5. DUNGEON GUIDE PROTOCOL (ALWAYS CALL prepare_dungeon_guide WHEN ASKED FOR A DUNGEON GUIDE):
    Include all 7 sections tailored to Character Memory & Live Armory Snapshot (grounded in the verifiedDungeonData returned by prepare_dungeon_guide; call search_classic_db for any additional specific quest you need to verify):
    - **Overview & Entrance Route:** Recommended level range, boss summary, and travel directions from their faction hub with an entrance [[map:...]] pin.

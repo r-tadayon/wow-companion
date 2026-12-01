@@ -34,6 +34,8 @@ export type EquippedItem = {
   enchantments?: string[];
   stats?: string[];
   tooltipLines?: string[];
+  source?: string;
+  isPlanned?: boolean;
 };
 
 export type CharacterStats = {
@@ -57,21 +59,29 @@ export type CharacterStats = {
 
 export type TalentNode = {
   id: number;
+  nodeKey?: string;
   name: string;
   rank: number;
+  plannedRank?: number;
   maxRank?: number;
   row?: number;
   col?: number;
   icon?: string;
+  iconUrl?: string;
+  prerequisite?: string;
   spellId?: number;
   description?: string;
   nextRankDescription?: string;
+  ranks?: { rank: number; text: string }[];
 };
 
 export type TalentTree = {
   name: string;
   icon?: string;
+  iconUrl?: string;
+  backgroundUrl?: string;
   points: number;
+  plannedPoints?: number;
   talents: TalentNode[];
 };
 
@@ -158,6 +168,16 @@ export type TalentCardData = {
   split: string;
   notes: string;
   url: string;
+  mode?: 'plan' | 'respec';
+  trees?: TalentTree[];
+};
+
+export type GearLoadoutCardData = {
+  title: string;
+  targetLevel?: number;
+  notes: string;
+  items: EquippedItem[];
+  characterRenderUrl?: string;
 };
 
 export type AuctionCardData = {
@@ -173,5 +193,6 @@ export type ChatMessage = {
   text: string;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;
+  gearCard?: GearLoadoutCardData;
   auctionCard?: AuctionCardData;
 };

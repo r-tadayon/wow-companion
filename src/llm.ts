@@ -5,6 +5,7 @@ import {
   CharacterProfile,
   ChatMessage,
   EffortLevel,
+  GearLoadoutCardData,
   MapCardData,
   TalentCardData,
 } from './types';
@@ -30,11 +31,13 @@ export async function runAgentTurn(
   reply: string;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;
+  gearCard?: GearLoadoutCardData;
   auctionCard?: AuctionCardData;
 }> {
   let activePrefs = prefs;
   let attachedMap: MapCardData | undefined;
   let attachedTalent: TalentCardData | undefined;
+  let attachedGear: GearLoadoutCardData | undefined;
   let attachedAuction: AuctionCardData | undefined;
   let finalReply = '';
 
@@ -75,13 +78,19 @@ export async function runAgentTurn(
     const fnResponseParts: any[] = [];
     for (const fnPart of fnCalls) {
       const { name, args } = fnPart.functionCall;
-      const result = await executeToolCall(name, args || {}, activePrefs.memory);
+      const result = await executeToolCall(
+        name,
+        args || {},
+        activePrefs.memory,
+        characterProfile
+      );
       if (result.updatedMemory) {
         activePrefs = { ...activePrefs, memory: result.updatedMemory };
         await onMemoryUpdated(activePrefs);
       }
       if (result.mapCard) attachedMap = result.mapCard;
       if (result.talentCard) attachedTalent = result.talentCard;
+      if (result.gearCard) attachedGear = result.gearCard;
       if (result.auctionCard) attachedAuction = result.auctionCard;
       fnResponseParts.push({ functionResponse: { name, response: result.toolOutput } });
     }
@@ -95,5 +104,11 @@ export async function runAgentTurn(
   const replyText = finalReply || 'Updated.';
   await prefetchEntitiesInText(replyText);
 
-  return { reply: replyText, mapCard: attachedMap, talentCard: attachedTalent, auctionCard: attachedAuction };
+  return {
+    reply: replyText,
+    mapCard: attachedMap,
+    talentCard: attachedTalent,
+    gearCard: attachedGear,
+    auctionCard: attachedAuction,
+  };
 }

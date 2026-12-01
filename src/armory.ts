@@ -1,5 +1,119 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { CharacterMemory, CharacterProfile } from './types';
+import { CharacterMemory, CharacterProfile, TalentTree } from './types';
+
+const CLASS_TALENT_LAYOUT_MEM = new Map<string, TalentTree[]>();
+
+function normTalentKey(s: string): string {
+  return s.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export async function fetchClassTalentLayout(charClass: string): Promise<TalentTree[]> {
+  const slug = charClass.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (!slug) return [];
+  const cached = CLASS_TALENT_LAYOUT_MEM.get(slug);
+  if (cached) return cached;
+
+  const base = getArmoryProxyUrl();
+  if (!base) return [];
+
+  try {
+    const res = await fetch(`${base}/talents?class=${encodeURIComponent(slug)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const trees: TalentTree[] = Array.isArray(data?.talentTrees) ? data.talentTrees : [];
+    if (trees.length > 0) {
+      CLASS_TALENT_LAYOUT_MEM.set(slug, trees);
+    }
+    return trees;
+  } catch {
+    return [];
+  }
+}
+
+export function mergePlannedTalentTrees(
+  baseTrees: TalentTree[],
+  currentProfileTrees: TalentTree[] | undefined,
+  allocations: { name: string; rank: number; tree?: string }[],
+  mode: 'plan' | 'respec'
+): { trees: TalentTree[]; split: string } {
+  const currentMap = new Map<string, number>();
+  if (mode === 'plan' && currentProfileTrees) {
+    for (const tr of currentProfileTrees) {
+      for (const node of tr.talents) {
+        if (node.rank > 0) {
+          currentMap.set(`${normTalentKey(tr.name)}:${normTalentKey(node.name)}`, node.rank);
+          currentMap.set(`*:${normTalentKey(node.name)}`, node.rank);
+        }
+      }
+    }
+  }
+
+  const allocMap = new Map<string, number>();
+  for (const a of allocations) {
+    if (!a?.name) continue;
+    const rank = Math.max(0, Number(a.rank || 0));
+    const nk = normTalentKey(a.name);
+    if (a.tree) {
+      allocMap.set(`${normTalentKey(a.tree)}:${nk}`, rank);
+    }
+    allocMap.set(`*:${nk}`, rank);
+  }
+
+  const trees: TalentTree[] = baseTrees.map((tr) => {
+    let currentPts = 0;
+    let plannedPts = 0;
+    const tn = normTalentKey(tr.name);
+    const talents = tr.talents.map((node) => {
+      const nk = normTalentKey(node.name);
+      const maxR = node.maxRank || 5;
+      const currentRank =
+        mode === 'plan'
+          ? Math.min(maxR, currentMap.get(`${tn}:${nk}`) ?? currentMap.get(`*:${nk}`) ?? 0)
+          : 0;
+      const hasPlanned = allocMap.has(`${tn}:${nk}`) || allocMap.has(`*:${nk}`);
+      const rawPlanned = hasPlanned
+        ? allocMap.get(`${tn}:${nk}`) ?? allocMap.get(`*:${nk}`) ?? 0
+        : currentRank;
+      const plannedRank =
+        mode === 'plan'
+          ? Math.min(maxR, Math.max(currentRank, rawPlanned))
+          : Math.min(maxR, Math.max(0, rawPlanned));
+
+      currentPts += currentRank;
+      plannedPts += plannedRank;
+
+      const displayRank = Math.max(1, plannedRank || currentRank);
+      const rankDesc =
+        node.ranks?.find((r) => r.rank === displayRank)?.text ||
+        node.description ||
+        node.ranks?.[0]?.text;
+      const nextRankDesc =
+        displayRank < maxR
+          ? node.ranks?.find((r) => r.rank === displayRank + 1)?.text
+          : undefined;
+
+      return {
+        ...node,
+        rank: currentRank,
+        plannedRank,
+        description: rankDesc,
+        nextRankDescription: nextRankDesc,
+      };
+    });
+
+    return {
+      ...tr,
+      points: currentPts,
+      plannedPoints: plannedPts,
+      talents,
+    };
+  });
+
+  const split = trees.map((t) => t.plannedPoints ?? t.points).join('/');
+  return { trees, split };
+}
 
 const ARMORY_PROFILE_CACHE_KEY = 'wow_forever_character_profile_v1';
 export const ARMORY_STALE_MS = 15 * 60 * 1000;
@@ -175,6 +289,15 @@ export function summarizeProfileForPrompt(profile: CharacterProfile | null): str
   if (profile.talentSplit) {
     const trees = profile.talentTrees.map((t) => `${t.name} ${t.points}`).join(' / ');
     lines.push(`Talents (${profile.talentSplit}): ${trees}`);
+    const spentDetails = profile.talentTrees
+      .flatMap((t) =>
+        t.talents
+          .filter((n) => n.rank > 0)
+          .map((n) => `${n.name} (${n.rank}/${n.maxRank || n.rank})`)
+      );
+    if (spentDetails.length > 0) {
+      lines.push(`Current Allocated Talents: ${spentDetails.join(', ')}`);
+    }
   }
 
   if (profile.professions.length > 0) {

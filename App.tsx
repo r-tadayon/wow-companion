@@ -21,12 +21,14 @@ import { CharacterSheetModal } from './src/characterSheet';
 import {
   EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
+import { ExpandedGearModal } from './src/gearPaperDoll';
 import { runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
+import { ExpandedTalentModal } from './src/talentTree';
 import {
   AppPreferences, CharacterMemory, CharacterProfile, ChatMessage,
-  EffortLevel, EntityRef, MapCardData,
+  EffortLevel, EntityRef, GearLoadoutCardData, MapCardData, TalentCardData,
 } from './src/types';
 
 function formatHeaderTitle(m: CharacterMemory, p: CharacterProfile | null): string {
@@ -71,6 +73,8 @@ function CompanionScreen() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
+  const [expandedTalent, setExpandedTalent] = useState<TalentCardData | null>(null);
+  const [expandedGear, setExpandedGear] = useState<GearLoadoutCardData | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<EntityRef | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -234,6 +238,7 @@ function CompanionScreen() {
           text: result.reply,
           mapCard: result.mapCard,
           talentCard: result.talentCard,
+          gearCard: result.gearCard,
           auctionCard: result.auctionCard,
         },
       ]);
@@ -392,7 +397,13 @@ function CompanionScreen() {
           {messages.map((m) => (
             <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
               <MarkdownText text={m.text} faction={prefs.memory.faction} onSelectEntity={setSelectedEntity} onOpenMap={setExpandedMap} />
-              <MessageCards message={m} onExpandMap={setExpandedMap} />
+              <MessageCards
+                message={m}
+                onExpandMap={setExpandedMap}
+                onExpandTalent={setExpandedTalent}
+                onExpandGear={setExpandedGear}
+                onSelectEntity={setSelectedEntity}
+              />
             </View>
           ))}
 
@@ -445,6 +456,18 @@ function CompanionScreen() {
         onClose={() => setCharacterSheetOpen(false)}
       />
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
+      <ExpandedTalentModal
+        talentCard={expandedTalent}
+        characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}
+        characterClass={characterProfile?.charClass || prefs.memory.charClass}
+        onClose={() => setExpandedTalent(null)}
+      />
+      <ExpandedGearModal
+        gearCard={expandedGear}
+        characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}
+        characterClass={characterProfile?.charClass || prefs.memory.charClass}
+        onClose={() => setExpandedGear(null)}
+      />
       <EntityTooltipModal
         entity={selectedEntity}
         characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}

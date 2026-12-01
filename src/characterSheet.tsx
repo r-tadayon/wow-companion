@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,55 +12,18 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { EntityTooltipCard } from './components';
+import { VisualGearPaperDoll } from './gearPaperDoll';
 import { getIconUrl } from './markdown';
 import { styles } from './styles';
+import { VisualTalentTree } from './talentTree';
 import {
   CharacterMemory,
   CharacterProfile,
   EntityRef,
-  EquippedItem,
   ProfessionEntry,
-  TalentNode,
 } from './types';
 
 type SheetTab = 'character' | 'talents' | 'skills' | 'reputation';
-
-const LEFT_SLOTS: { type: string; label: string }[] = [
-  { type: 'HEAD', label: 'Head' },
-  { type: 'NECK', label: 'Neck' },
-  { type: 'SHOULDER', label: 'Shldr' },
-  { type: 'BACK', label: 'Back' },
-  { type: 'CHEST', label: 'Chest' },
-  { type: 'SHIRT', label: 'Shirt' },
-  { type: 'TABARD', label: 'Tabard' },
-  { type: 'WRIST', label: 'Wrist' },
-];
-
-const RIGHT_SLOTS: { type: string; label: string }[] = [
-  { type: 'HANDS', label: 'Hands' },
-  { type: 'WAIST', label: 'Waist' },
-  { type: 'LEGS', label: 'Legs' },
-  { type: 'FEET', label: 'Feet' },
-  { type: 'FINGER_1', label: 'Ring 1' },
-  { type: 'FINGER_2', label: 'Ring 2' },
-  { type: 'TRINKET_1', label: 'Trink 1' },
-  { type: 'TRINKET_2', label: 'Trink 2' },
-];
-
-const WEAPON_SLOTS: { type: string; label: string }[] = [
-  { type: 'MAIN_HAND', label: 'Main' },
-  { type: 'OFF_HAND', label: 'Off' },
-  { type: 'RANGED', label: 'Ranged' },
-];
-
-const QUALITY_BORDER_COLORS: Record<string, string> = {
-  poor: '#9d9d9d',
-  common: '#e2e8f0',
-  uncommon: '#1eff00',
-  rare: '#0070dd',
-  epic: '#a335ee',
-  legendary: '#ff8000',
-};
 
 const STANDING_COLORS: Record<string, string> = {
   exalted: '#00d1b2',
@@ -107,37 +70,6 @@ function formatRelativeAge(ts?: number): string {
   return `Synced ${hrs}h ago`;
 }
 
-function GearSlotTile({
-  slotLabel,
-  item,
-  onPress,
-}: {
-  slotLabel: string;
-  item?: EquippedItem;
-  onPress: () => void;
-}) {
-  const borderColor = item
-    ? QUALITY_BORDER_COLORS[item.quality.toLowerCase()] || '#475569'
-    : '#2a3240';
-
-  return (
-    <Pressable
-      style={[styles.gearSlotBtn, { borderColor }]}
-      onPress={item ? onPress : undefined}
-    >
-      {item?.iconUrl ? (
-        <Image source={{ uri: item.iconUrl }} style={styles.gearSlotImg} />
-      ) : item ? (
-        <Text style={[styles.gearSlotEmptyText, { color: borderColor }]} numberOfLines={2}>
-          {item.name}
-        </Text>
-      ) : (
-        <Text style={styles.gearSlotEmptyText}>{slotLabel}</Text>
-      )}
-    </Pressable>
-  );
-}
-
 export function CharacterSheetModal({
   visible,
   profile,
@@ -158,28 +90,7 @@ export function CharacterSheetModal({
   onClose: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<SheetTab>('character');
-  const [selectedTreeIdx, setSelectedTreeIdx] = useState<number>(0);
   const [inspectedEntity, setInspectedEntity] = useState<EntityRef | null>(null);
-
-  useEffect(() => {
-    if (!profile?.talentTrees?.length) return;
-    let bestIdx = 0;
-    let bestPts = -1;
-    profile.talentTrees.forEach((tr, i) => {
-      if (tr.points > bestPts) {
-        bestPts = tr.points;
-        bestIdx = i;
-      }
-    });
-    setSelectedTreeIdx(bestIdx);
-  }, [profile]);
-
-  const equipMap = new Map<string, EquippedItem>();
-  if (profile?.equipment) {
-    for (const item of profile.equipment) {
-      equipMap.set(item.slotType.toUpperCase(), item);
-    }
-  }
 
   const displayName = profile?.fullName || memory.characterName || 'WoW: Forever Hero';
   const displayLevel = profile?.level ? String(profile.level) : memory.level || '?';
@@ -201,61 +112,12 @@ export function CharacterSheetModal({
     .filter(Boolean)
     .join(' • ');
 
-  const openItemTooltip = (item: EquippedItem) => {
-    const fallbackLines: string[] = [];
-    if (item.itemLevel) fallbackLines.push(`Item Level ${item.itemLevel}`);
-    if (item.slotName) fallbackLines.push(item.slotName);
-    if (item.stats && item.stats.length > 0) fallbackLines.push(...item.stats);
-
-    const officialLines =
-      item.tooltipLines && item.tooltipLines.length > 0
-        ? item.tooltipLines
-        : fallbackLines.length > 0
-          ? fallbackLines
-          : undefined;
-
-    setInspectedEntity({
-      type: 'item',
-      id: String(item.itemId || '0'),
-      name: item.name,
-      icon: 'inv_misc_questionmark',
-      iconUrl: item.iconUrl,
-      quality: item.quality,
-      enchantments: item.enchantments,
-      tooltipLines: officialLines,
-      metaSubtitle: `WoW: Forever Item (${item.quality || 'item'})`,
-    });
-  };
-
-  const openTalentTooltip = (treeName: string, t: TalentNode) => {
-    const maxR = t.maxRank || t.rank || 1;
-    const lines: string[] = [];
-    if (t.description) {
-      lines.push(t.description);
-    }
-    if (t.nextRankDescription) {
-      lines.push(`Next Rank:`);
-      lines.push(t.nextRankDescription);
-    }
-    setInspectedEntity({
-      type: 'spell',
-      id: String(t.spellId || '0'),
-      name: t.name,
-      icon: t.icon || 'inv_misc_questionmark',
-      tooltipLines: lines.length > 0 ? lines : undefined,
-      metaSubtitle: `Rank ${t.rank}/${maxR} • ${treeName} Talent`,
-    });
-  };
-
   const primaryProfs = (profile?.professions || []).filter((p) => p.category === 'primary');
   const secondaryProfs = (profile?.professions || []).filter((p) => p.category === 'secondary');
-  const activeTree = profile?.talentTrees?.[selectedTreeIdx] || profile?.talentTrees?.[0];
-  const hasVisualGrid = Boolean(
-    activeTree?.talents?.some((t) => typeof t.row === 'number' && typeof t.col === 'number')
-  );
-  const maxRow = hasVisualGrid
-    ? Math.max(7, ...activeTree!.talents.map((t) => t.row || 1))
-    : 7;
+  const topBadges = [
+    ...(profile?.equippedItemLevel ? [`iLvl ${profile.equippedItemLevel}`] : []),
+    ...(profile?.talentSplit ? [profile.talentSplit] : []),
+  ];
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -349,74 +211,13 @@ export function CharacterSheetModal({
 
           {profile && activeTab === 'character' && (
             <>
-              <View style={styles.paperDollRow}>
-                <View style={styles.paperDollCol}>
-                  {LEFT_SLOTS.map((slot) => {
-                    const item = equipMap.get(slot.type);
-                    return (
-                      <GearSlotTile
-                        key={slot.type}
-                        slotLabel={slot.label}
-                        item={item}
-                        onPress={() => item && openItemTooltip(item)}
-                      />
-                    );
-                  })}
-                </View>
-
-                <View style={styles.paperDollCenter}>
-                  <View style={[styles.cardHeaderRow, { gap: 6 }]}>
-                    {profile.equippedItemLevel ? (
-                      <Text style={styles.badge}>iLvl {profile.equippedItemLevel}</Text>
-                    ) : null}
-                    {profile.talentSplit ? (
-                      <Text style={styles.badge}>{profile.talentSplit}</Text>
-                    ) : null}
-                  </View>
-                  <View style={styles.paperDollRenderWrap}>
-                    {profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl ? (
-                      <Image
-                        source={{
-                          uri: profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl,
-                        }}
-                        style={styles.paperDollRender}
-                        resizeMode="contain"
-                      />
-                    ) : (
-                      <Text style={styles.subtitle}>Tap any gear slot for tooltips</Text>
-                    )}
-                  </View>
-                  <Text style={styles.modalSub}>Tap any equipped item for tooltip</Text>
-                </View>
-
-                <View style={styles.paperDollCol}>
-                  {RIGHT_SLOTS.map((slot) => {
-                    const item = equipMap.get(slot.type);
-                    return (
-                      <GearSlotTile
-                        key={slot.type}
-                        slotLabel={slot.label}
-                        item={item}
-                        onPress={() => item && openItemTooltip(item)}
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-
-              <View style={styles.weaponRow}>
-                {WEAPON_SLOTS.map((slot) => {
-                  const item = equipMap.get(slot.type);
-                  return (
-                    <GearSlotTile
-                      key={slot.type}
-                      slotLabel={slot.label}
-                      item={item}
-                      onPress={() => item && openItemTooltip(item)}
-                    />
-                  );
-                })}
-              </View>
+              <VisualGearPaperDoll
+                items={profile.equipment}
+                renderUrl={profile.mainRenderUrl || profile.insetUrl || profile.avatarUrl}
+                topBadges={topBadges}
+                footerHint="Tap any equipped item for tooltip"
+                onSelectItem={setInspectedEntity}
+              />
 
               {profile.stats && (
                 <View style={styles.sectionCard}>
@@ -523,7 +324,7 @@ export function CharacterSheetModal({
           {profile && activeTab === 'talents' && (
             <>
               <View style={styles.sectionCard}>
-                <View style={styles.cardHeaderRow}>
+                <View style={[styles.cardHeaderRow, { paddingHorizontal: 0, paddingTop: 0 }]}>
                   <Text style={styles.cardTitle}>
                     {displaySpec || displayClass || 'Talent Build'}
                   </Text>
@@ -531,131 +332,18 @@ export function CharacterSheetModal({
                     <Text style={styles.badge}>{profile.talentSplit}</Text>
                   ) : null}
                 </View>
-
-                {profile.talentTrees.length > 0 && (
-                  <View style={styles.talentTreeSelector}>
-                    {profile.talentTrees.map((tree, idx) => {
-                      const active = idx === selectedTreeIdx;
-                      return (
-                        <TouchableOpacity
-                          key={tree.name}
-                          style={[styles.talentTreeTab, active && styles.talentTreeTabActive]}
-                          onPress={() => setSelectedTreeIdx(idx)}
-                        >
-                          {tree.icon ? (
-                            <Image
-                              source={{ uri: getIconUrl(tree.icon) }}
-                              style={styles.talentTreeTabIcon}
-                            />
-                          ) : null}
-                          <Text
-                            style={[
-                              styles.talentTreeTabText,
-                              active && styles.talentTreeTabTextActive,
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {tree.name.split(' ')[0]} ({tree.points})
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                )}
               </View>
 
-              {!activeTree ? (
+              {profile.talentTrees.length > 0 ? (
+                <VisualTalentTree
+                  trees={profile.talentTrees}
+                  onSelectTalent={setInspectedEntity}
+                />
+              ) : (
                 <View style={styles.sectionCard}>
                   <Text style={styles.subtitle}>
                     No talent allocations returned yet by Blizzard&apos;s Armory snapshot.
                   </Text>
-                </View>
-              ) : hasVisualGrid ? (
-                <View style={styles.talentGridCard}>
-                  <View style={styles.cardHeaderRow}>
-                    <Text style={styles.cardTitle}>{activeTree.name}</Text>
-                    <Text style={styles.badge}>{activeTree.points} pts</Text>
-                  </View>
-                  {Array.from({ length: maxRow }, (_, rIdx) => {
-                    const rowNum = rIdx + 1;
-                    return (
-                      <View key={`row-${rowNum}`} style={styles.talentGridRow}>
-                        {[1, 2, 3, 4].map((colNum) => {
-                          const node = activeTree.talents.find(
-                            (t) => t.row === rowNum && t.col === colNum
-                          );
-                          if (!node) {
-                            return <View key={`c-${rowNum}-${colNum}`} style={styles.talentCellSpacer} />;
-                          }
-                          const maxR = node.maxRank || 1;
-                          const isMaxed = node.rank >= maxR && node.rank > 0;
-                          const isPartial = node.rank > 0 && node.rank < maxR;
-                          const borderColor = isMaxed
-                            ? '#f5b041'
-                            : isPartial
-                              ? '#1eff00'
-                              : '#2c3545';
-                          const badgeColor = isMaxed
-                            ? '#f5b041'
-                            : isPartial
-                              ? '#1eff00'
-                              : '#64748b';
-                          return (
-                            <Pressable
-                              key={`node-${rowNum}-${colNum}-${node.name}`}
-                              style={[
-                                styles.talentNodeBtn,
-                                { borderColor, opacity: node.rank > 0 ? 1 : 0.42 },
-                              ]}
-                              onPress={() => openTalentTooltip(activeTree.name, node)}
-                            >
-                              <Image
-                                source={{ uri: getIconUrl(node.icon || 'inv_misc_questionmark') }}
-                                style={styles.talentNodeImg}
-                              />
-                              <View
-                                style={[
-                                  styles.talentRankBadge,
-                                  { borderColor },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.talentRankBadgeText,
-                                    { color: badgeColor },
-                                  ]}
-                                >
-                                  {node.rank}/{maxR}
-                                </Text>
-                              </View>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    );
-                  })}
-                  <Text style={[styles.modalSub, { textAlign: 'center', marginTop: 4 }]}>
-                    Tap any talent icon to inspect its WoW: Forever tooltip
-                  </Text>
-                </View>
-              ) : (
-                <View style={styles.sectionCard}>
-                  <Text style={styles.subtitle}>
-                    Tap ↻ Sync above to load the full visual WoW: Forever talent grid.
-                  </Text>
-                  <View style={styles.pillRowWrap}>
-                    {activeTree.talents.map((t) => (
-                      <Pressable
-                        key={`${activeTree.name}-${t.id}-${t.name}`}
-                        style={styles.selectChip}
-                        onPress={() => openTalentTooltip(activeTree.name, t)}
-                      >
-                        <Text style={styles.selectChipText}>
-                          {t.name} ({t.rank})
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
                 </View>
               )}
 
