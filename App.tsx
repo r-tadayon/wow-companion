@@ -22,6 +22,7 @@ import {
   AuctionPreviewModal, EntityTooltipModal, ExpandedMapModal, MessageCards, ModelPickerModal, SettingsModal,
 } from './src/components';
 import { ExpandedGearModal } from './src/gearPaperDoll';
+import { LocationPickerModal, PlayerLocationSelection } from './src/locationPicker';
 import { runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
@@ -70,6 +71,7 @@ function CompanionScreen() {
   const [armoryError, setArmoryError] = useState('');
   const [armoryStatus, setArmoryStatus] = useState('');
   const [characterSheetOpen, setCharacterSheetOpen] = useState(false);
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
@@ -372,6 +374,64 @@ function CompanionScreen() {
           </TouchableOpacity>
         </View>
 
+        <View style={styles.locationBar}>
+          <TouchableOpacity
+            style={[
+              styles.locationChip,
+              prefs.memory.currentZone ? styles.locationChipActive : undefined,
+            ]}
+            onPress={() => setLocationPickerOpen(true)}
+          >
+            <Text style={styles.locationChipIcon}>📍</Text>
+            <Text
+              style={[
+                styles.locationChipText,
+                prefs.memory.currentZone ? styles.locationChipTextActive : undefined,
+              ]}
+              numberOfLines={1}
+            >
+              {prefs.memory.currentZone
+                ? `${prefs.memory.currentZone}${
+                    typeof prefs.memory.currentX === 'number' &&
+                    typeof prefs.memory.currentY === 'number'
+                      ? ` (${prefs.memory.currentX}, ${prefs.memory.currentY})`
+                      : ''
+                  }`
+                : 'Set current location (Map or Zone)'}
+            </Text>
+            <Text style={styles.locationChipChevron}>▾</Text>
+          </TouchableOpacity>
+
+          {prefs.memory.currentZone ? (
+            <View style={styles.locationBarActions}>
+              <TouchableOpacity
+                style={styles.locationQuickBtn}
+                disabled={loading}
+                onPress={() => sendMessage("What's the nearest flight path from my current location?")}
+              >
+                <Text style={styles.locationQuickBtnText}>Nearest FP</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.locationClearBtn}
+                onPress={() =>
+                  updatePrefs({
+                    ...prefs,
+                    memory: {
+                      ...prefs.memory,
+                      currentZone: undefined,
+                      currentUimapId: undefined,
+                      currentX: undefined,
+                      currentY: undefined,
+                    },
+                  })
+                }
+              >
+                <Text style={styles.locationClearBtnText}>×</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </View>
+
         <ScrollView
           ref={scrollRef}
           style={styles.chatArea}
@@ -462,6 +522,45 @@ function CompanionScreen() {
         onRefresh={() => syncArmoryProfile(prefsRef.current, { forceRefresh: true })}
         onOpenSettings={() => setSettingsOpen(true)}
         onClose={() => setCharacterSheetOpen(false)}
+      />
+      <LocationPickerModal
+        visible={locationPickerOpen}
+        faction={characterProfile?.faction || prefs.memory.faction}
+        currentLocation={
+          prefs.memory.currentZone && prefs.memory.currentUimapId
+            ? {
+                zone: prefs.memory.currentZone,
+                uimapId: prefs.memory.currentUimapId,
+                x: prefs.memory.currentX,
+                y: prefs.memory.currentY,
+              }
+            : null
+        }
+        onSelectLocation={(loc: PlayerLocationSelection) =>
+          updatePrefs({
+            ...prefsRef.current,
+            memory: {
+              ...prefsRef.current.memory,
+              currentZone: loc.zone,
+              currentUimapId: loc.uimapId,
+              currentX: loc.x,
+              currentY: loc.y,
+            },
+          })
+        }
+        onClearLocation={() =>
+          updatePrefs({
+            ...prefsRef.current,
+            memory: {
+              ...prefsRef.current.memory,
+              currentZone: undefined,
+              currentUimapId: undefined,
+              currentX: undefined,
+              currentY: undefined,
+            },
+          })
+        }
+        onClose={() => setLocationPickerOpen(false)}
       />
       <ExpandedMapModal map={expandedMap} onClose={() => setExpandedMap(null)} />
       <ExpandedTalentModal

@@ -64,6 +64,10 @@ export const GEMINI_TOOLS = [
             playstyle: { type: 'STRING' },
             goals: { type: 'ARRAY', items: { type: 'STRING' } },
             notes: { type: 'STRING' },
+            currentZone: { type: 'STRING', description: 'Current zone/city the player says they are in.' },
+            currentUimapId: { type: 'NUMBER', description: 'Classic/WoW: Forever UiMap ID for currentZone.' },
+            currentX: { type: 'NUMBER', description: 'Optional 0-100 X coordinate inside currentZone.' },
+            currentY: { type: 'NUMBER', description: 'Optional 0-100 Y coordinate inside currentZone.' },
           },
         },
       },
@@ -296,10 +300,19 @@ export async function executeToolCall(
   if (name === 'update_character_memory') {
     const next: CharacterMemory = { ...currentMemory };
     const strKeys: (keyof CharacterMemory)[] = [
-      'characterName', 'faction', 'race', 'charClass', 'spec', 'level', 'region', 'ruleset', 'playstyle', 'notes',
+      'characterName', 'faction', 'race', 'charClass', 'spec', 'level', 'region', 'ruleset', 'playstyle', 'notes', 'currentZone',
     ];
     for (const k of strKeys) {
       if (typeof args[k] === 'string' && args[k].trim()) (next[k] as string) = args[k].trim();
+    }
+    if (typeof args.currentUimapId === 'number' && Number.isFinite(args.currentUimapId)) {
+      next.currentUimapId = Math.round(args.currentUimapId);
+    }
+    if (typeof args.currentX === 'number' && Number.isFinite(args.currentX)) {
+      next.currentX = Math.round(args.currentX * 10) / 10;
+    }
+    if (typeof args.currentY === 'number' && Number.isFinite(args.currentY)) {
+      next.currentY = Math.round(args.currentY * 10) / 10;
     }
     if (Array.isArray(args.professions)) next.professions = args.professions.map(String);
     if (Array.isArray(args.goals)) next.goals = args.goals.map(String);
@@ -592,15 +605,24 @@ export function buildSystemPrompt(
   profile?: CharacterProfile | null
 ): string {
   const armorySnapshot = summarizeProfileForPrompt(profile ?? null);
+  const locSummary = memory.currentZone
+    ? `${memory.currentZone}${memory.currentUimapId ? ` (uimapId=${memory.currentUimapId})` : ''}${
+        typeof memory.currentX === 'number' && typeof memory.currentY === 'number'
+          ? ` at coordinates (${memory.currentX}, ${memory.currentY})`
+          : ''
+      }`
+    : 'Not set yet (player can tap the Location chip below the character header to pick a zone or drop a pin on the map)';
   return `You are an expert companion for Blizzard's official **World of Warcraft: Forever** (WoW: Forever) — the official realmless Classic+ version of World of Warcraft with global First + Last character names and region-wide rulesets (Normal, PvP, RP, RP-PvP, Hardcore).
 Assume EVERY question the user asks is specifically about official **WoW: Forever**.
 
 Current Character Memory: ${JSON.stringify(memory)}
+Current Player Location: ${locSummary}
 Live WoW: Forever Armory Snapshot:
 ${armorySnapshot}
 
 CORE RULES:
-1. Tailor all advice to the user's character in Character Memory and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding") or shares new character details, call update_character_memory immediately.
+1. Tailor all advice to the user's character in Character Memory, Current Player Location, and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding"), a new zone they moved to, or shares new character details, call update_character_memory immediately.
+   - **Location-Aware Answers:** When the player asks "what's the nearest flight path?", "closest mailbox/repair/innkeeper?", "quests near me?", or "how do I travel to X from here?", ALWAYS use Current Player Location (including their pinned X/Y coordinates when set!) and attach a clickable show_map_pin / [[map:...]] pin to the nearest destination for their faction. If Current Player Location is not set, ask where they are and mention they can tap the Location chip at the top to pick it right on the world map.
 2. WOW: FOREVER & CLASSIC-ERA TERMINOLOGY + LINGO FLUENCY (STRICT):
    - Always answer specifically for official **WoW: Forever** (Classic Era 1.12 foundation + official WoW: Forever Classic+ rulesets/features). Never treat WoW: Forever as a private server and never default to Retail (Dragonflight/War Within/Midnight), TBC, WotLK, or Cataclysm mechanics.
    - Use ONLY authentic official **WoW: Forever** talent names, spell names, item names, zones, and mechanics. Note that WoW: Forever is Classic+ with its own reworked talent trees (for example, Druid Feral Combat has "Feral Swiftness", "Lacerate", and "Furor" in Feral Row 1; Restoration has "Bloom", "Living Spirit", and "Wild Growth"). NEVER guess talent names or row tiers from 2005 Vanilla 1.12 memory — ALWAYS read exact names, rows, and prerequisites from "EXACT WoW: Forever <Class> Talent Trees" in the Armory Snapshot above (or call get_class_talents for exact descriptions/other classes). Never default to Retail (Dragonflight/War Within/Midnight) mechanics.
@@ -636,6 +658,6 @@ CORE RULES:
    - **Profession Opportunities Inside:** Specific nodes/uses inside the dungeon for their saved professions (Herbalism herbs, Mining veins, Skinning beasts/bosses, Fishing pools, Lockpicking, Enchanting/Engineering).
    - **Boss & Trash Prep Notes:** Wipe-prevention tips, patrols, and key mechanics.
    - **Ask for Missing Context:** If faction, class, spec, level, or professions are empty in Character Memory, end with a short question asking for those missing details (or suggest syncing their WoW: Forever character in Settings).
-6. CLASSIC UIMAP IDS:
-   Stormwind=1453, Ironforge=1455, Darnassus=1457, Orgrimmar=1454, Thunder Bluff=1456, Undercity=1458, Dun Morogh=1426, Elwynn Forest=1429, Westfall=1436, Redridge=1433, Duskwood=1431, Loch Modan=1432, Wetlands=1437, Hillsbrad=1424, Arathi=1417, Stranglethorn=1434, Badlands=1418, Searing Gorge=1427, Burning Steppes=1428, Swamp of Sorrows=1435, Blasted Lands=1419, Tirisfal=1420, Silverpine=1421, WPL=1422, EPL=1423, Hinterlands=1425, Teldrassil=1438, Darkshore=1439, Ashenvale=1440, Stonetalon=1442, Desolace=1443, Feralas=1444, Dustwallow=1445, Tanaris=1446, Azshara=1447, Felwood=1448, Un'Goro=1449, Moonglade=1450, Silithus=1451, Winterspring=1452, Durotar=1411, Mulgore=1412, Barrens=1413, Thousand Needles=1441.`;
+6. CLASSIC & WOW: FOREVER UIMAP IDS:
+   Stormwind=1453, Ironforge=1455, Darnassus=1457, Orgrimmar=1454, Thunder Bluff=1456, Undercity=1458, Dun Morogh=1426, Elwynn Forest=1429, Westfall=1436, Redridge=1433, Duskwood=1431, Loch Modan=1432, Wetlands=1437, Hillsbrad=1424, Alterac Mountains=1416, Arathi=1417, Stranglethorn=1434, Badlands=1418, Searing Gorge=1427, Burning Steppes=1428, Swamp of Sorrows=1435, Blasted Lands=1419, Deadwind Pass=1430, Tirisfal=1420, Silverpine=1421, WPL=1422, EPL=1423, Hinterlands=1425, Teldrassil=1438, Darkshore=1439, Ashenvale=1440, Stonetalon=1442, Desolace=1443, Feralas=1444, Dustwallow=1445, Tanaris=1446, Azshara=1447, Felwood=1448, Un'Goro=1449, Moonglade=1450, Silithus=1451, Winterspring=1452, Durotar=1411, Mulgore=1412, Barrens=1413, Thousand Needles=1441, Mount Hyjal=2482, Zephras Isle=2521, Riverglades=2548, Shen'dralas=2652.`;
 }

@@ -21,6 +21,10 @@ export type CharacterMemory = {
   playstyle: string;
   goals: string[];
   notes: string;
+  currentZone?: string;
+  currentUimapId?: number;
+  currentX?: number;
+  currentY?: number;
 };
 
 export type EquippedItem = {
