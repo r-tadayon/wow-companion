@@ -5,7 +5,7 @@ import {
   mergePlannedTalentTrees,
   summarizeProfileForPrompt,
 } from './armory';
-import { searchAuctionPrices } from './auction';
+import { BundleInput, calculateAhBundles, queryAuctionMarket } from './auction';
 import {
   findForeverDungeons,
   findNearestFlightPaths,
@@ -21,7 +21,11 @@ import {
   MapCardData,
   TalentCardData,
 } from './types';
-import { resolveClassicEntity, searchClassicDatabase } from './wowdb';
+import {
+  batchLookupForeverEntities,
+  resolveClassicEntity,
+  searchClassicDatabase,
+} from './wowdb';
 
 export const EMPTY_MEMORY: CharacterMemory = {
   characterName: '',
@@ -295,17 +299,137 @@ export const GEMINI_TOOLS = [
       {
         name: 'check_auction_price',
         description:
-          'Query LIVE WoW: Forever Auction House prices (lowest buyout, market value, median, quantity available) filtered to the player\'s exact region, ruleset, and faction, and attach an interactive AH price card. ALWAYS call this before citing any Auction House prices, Waylaid Crates, mats, or BoE costs (for merchant faction crates, search "Waylaid Crate").',
+          'Query the FULL LIVE WoW: Forever Auction House snapshot for the player\'s exact region, ruleset, and faction (lowest buyout, market value, median, quantity, 24h price change, sold/day liquidity, and discount vs market). Supports single search (itemName), batch lookup of up to 40 specific items (itemNames), deal/flip scanning (sortBy="discount_vs_market" + minSoldPerDay), AND generic prefix-joining (pairByStripPrefix, e.g. "Craftsman\'s Writ: ", "Pattern: ", "Recipe: ", "Plans: ", "Schematic: " to join every <Prefix><Item> against <Item> in one call!).',
         parameters: {
           type: 'OBJECT',
           properties: {
             itemName: {
               type: 'STRING',
-              description: 'Item name or search query (e.g. "Waylaid Crate", "Heavy Leather", "Mageweave Cloth").',
+              description: 'Optional substring/name search query (e.g. "Waylaid Crate", "Craftsman\'s Writ", "Heavy Leather"). Omit to scan the whole auction house for deals/flips.',
+            },
+            itemNames: {
+              type: 'ARRAY',
+              description: 'Optional batch list of up to 40 exact item names to price in ONE call (ideal for pricing mats + crafted outputs together).',
+              items: { type: 'STRING' },
+            },
+            pairByStripPrefix: {
+              type: 'STRING',
+              description: 'Optional generic join prefix (e.g. "Craftsman\'s Writ: ", "Pattern: ", "Recipe: ", "Plans: "). Automatically pairs every matching <Prefix><Target> item in the AH with <Target>, returning both prices, combined total buyout, and price spread.',
+            },
+            sortBy: {
+              type: 'STRING',
+              description: '"cheapest" (default), "most_expensive", "discount_vs_market" (underpriced flips/deals), "highest_volume" (most sold/day), "biggest_drop_24h", "biggest_rise_24h", or "spread_highest" (for paired items).',
+            },
+            minSoldPerDay: {
+              type: 'NUMBER',
+              description: 'Optional minimum estimated units sold per day to filter for liquid items.',
+            },
+            minQuantity: {
+              type: 'NUMBER',
+              description: 'Optional minimum units currently listed on AH.',
+            },
+            minBuyoutCopper: { type: 'NUMBER' },
+            maxBuyoutCopper: { type: 'NUMBER' },
+            quality: {
+              type: 'STRING',
+              description: 'Optional quality filter: common, uncommon, rare, epic.',
+            },
+            limit: {
+              type: 'NUMBER',
+              description: 'Max items or pairs to return (default 20, max 80).',
+            },
+            offset: {
+              type: 'NUMBER',
+              description: 'Optional pagination offset (e.g. 80) when totalMatchedInHouse exceeds limit.',
             },
             summary: { type: 'STRING' },
           },
-          required: ['itemName'],
+        },
+      },
+      {
+        name: 'calculate_ah_bundles',
+        description:
+          'Deterministic Auction House cost, crafting margin, buy-vs-sell, and arbitrage calculator. Evaluates up to 40 arbitrary bundles in ONE call using the live full AH snapshot: sums exact buy costs (mats, writs, vendor reagents), deducts the exact AH cut (5% Alliance/Horde, 15% Neutral) on any sell outputs, checks stock availability for requested quantities, groups by optional category, and ranks by cheapest_buy, highest_profit, or highest_margin. ALWAYS use this for any multi-item total cost, crafting profit, or buy-vs-sell calculation so gold/silver/copper math is 100% exact.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: {
+              type: 'STRING',
+              description: 'Short label for the inline AH summary card (e.g. "Cheapest Writ + Item Pairs" or "Top Leatherworking Craft Profits").',
+            },
+            sortBy: {
+              type: 'STRING',
+              description: '"cheapest_buy" (lowest total purchase cost), "highest_profit" (highest net gold profit after 5% AH cut), "highest_margin" (highest ROI %), or "best_sell_value".',
+            },
+            bundles: {
+              type: 'ARRAY',
+              description: 'Up to 40 bundles/strategies to evaluate and rank.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  label: { type: 'STRING' },
+                  category: {
+                    type: 'STRING',
+                    description: 'Optional grouping label (e.g. "Journeyman", "Expert", "Artisan", "Leatherworking", "Flip").',
+                  },
+                  buy: {
+                    type: 'ARRAY',
+                    description: 'Items/materials to buy on the AH.',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        name: { type: 'STRING' },
+                        qty: { type: 'NUMBER' },
+                      },
+                      required: ['name', 'qty'],
+                    },
+                  },
+                  sell: {
+                    type: 'ARRAY',
+                    description: 'Optional crafted/flipped output items to sell on the AH (automatically deducts 5% AH cut).',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        name: { type: 'STRING' },
+                        qty: { type: 'NUMBER' },
+                      },
+                      required: ['name', 'qty'],
+                    },
+                  },
+                  vendorCostCopper: {
+                    type: 'NUMBER',
+                    description: 'Optional fixed NPC vendor reagent cost in copper (e.g. Fine Thread, Salt, Crystal Vial).',
+                  },
+                },
+                required: ['label', 'buy'],
+              },
+            },
+          },
+          required: ['bundles'],
+        },
+      },
+      {
+        name: 'batch_lookup_item_details',
+        description:
+          'Inspect up to 25 WoW: Forever items, recipes, spells, or quests in parallel (Wowhead Forever dataEnv=16) in ONE call. Use this to verify exact recipe ingredients/materials, item tiers (e.g. Apprentice/Journeyman/Expert/Artisan), required levels/skills, or exact required quantities on quest-starting items (set includeStartedQuest=true).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            type: {
+              type: 'STRING',
+              description: '"item" (default), "spell" (for profession recipes/spells), or "quest".',
+            },
+            queries: {
+              type: 'ARRAY',
+              description: 'Up to 25 item/spell/quest names or numeric IDs.',
+              items: { type: 'STRING' },
+            },
+            includeStartedQuest: {
+              type: 'BOOLEAN',
+              description: 'When true for items that begin a quest, also fetches the started quest requirements (including exact item quantities like "x 200").',
+            },
+          },
+          required: ['queries'],
         },
       },
     ],
@@ -939,32 +1063,139 @@ export async function executeToolCall(
       },
     };
   }
+  if (name === 'batch_lookup_item_details') {
+    const kind =
+      args.type === 'spell' || args.type === 'quest' ? args.type : 'item';
+    const queries: (string | number)[] = Array.isArray(args.queries)
+      ? args.queries.filter((q: any) => q !== null && q !== undefined && String(q).trim())
+      : [];
+    const includeStartedQuest = Boolean(args.includeStartedQuest);
+    const details = await batchLookupForeverEntities({
+      type: kind,
+      queries,
+      includeStartedQuest,
+    });
+    return {
+      toolOutput: {
+        type: kind,
+        count: details.length,
+        results: details,
+      },
+    };
+  }
+  if (name === 'calculate_ah_bundles') {
+    const region = characterProfile?.region || currentMemory.region || 'US';
+    const ruleset = characterProfile?.ruleset || currentMemory.ruleset || 'PvP';
+    const faction = characterProfile?.faction || currentMemory.faction || 'Alliance';
+    const rawBundles: BundleInput[] = Array.isArray(args.bundles)
+      ? args.bundles
+          .filter((b: any) => b && typeof b.label === 'string' && Array.isArray(b.buy))
+          .map((b: any) => ({
+            label: String(b.label).trim(),
+            category: typeof b.category === 'string' && b.category.trim() ? b.category.trim() : undefined,
+            buy: b.buy
+              .filter((x: any) => x && typeof x.name === 'string' && x.name.trim())
+              .map((x: any) => ({ name: String(x.name).trim(), qty: Number(x.qty || 1) })),
+            sell: Array.isArray(b.sell)
+              ? b.sell
+                  .filter((x: any) => x && typeof x.name === 'string' && x.name.trim())
+                  .map((x: any) => ({ name: String(x.name).trim(), qty: Number(x.qty || 1) }))
+              : undefined,
+            vendorCostCopper:
+              typeof b.vendorCostCopper === 'number' ? b.vendorCostCopper : undefined,
+          }))
+      : [];
+
+    if (rawBundles.length === 0) {
+      return { toolOutput: { error: 'No valid bundles provided.' } };
+    }
+
+    try {
+      const calc = await calculateAhBundles({
+        bundles: rawBundles,
+        sortBy: args.sortBy,
+        region,
+        ruleset,
+        faction,
+      });
+
+      const title = String(args.title || 'Auction House Optimization').trim();
+      const auctionCard: AuctionCardData = {
+        itemName: title,
+        summary: `${calc.region} ${calc.ruleset} ${calc.faction} • ${calc.scannedAgeText} (${calc.ahCutPct}% AH cut applied to sales). Tap any item for full breakdown.`,
+        region: calc.region,
+        ruleset: calc.ruleset,
+        faction: calc.faction,
+        items: calc.cardItems,
+        url: `https://bootybaybroker.com/?search=${encodeURIComponent(calc.cardItems[0]?.name || title)}`,
+        altUrl: `https://forevergoblin.trade/?search=${encodeURIComponent(calc.cardItems[0]?.name || title)}`,
+      };
+
+      return {
+        auctionCard,
+        toolOutput: {
+          displayed: true,
+          region: calc.region,
+          ruleset: calc.ruleset,
+          faction: calc.faction,
+          scannedAgeText: calc.scannedAgeText,
+          ahCutPct: calc.ahCutPct,
+          attribution: calc.attribution,
+          ...(calc.bestByCategory ? { bestByCategory: calc.bestByCategory } : {}),
+          rankedBundles: calc.rankedBundles,
+          instruction:
+            'Present ONLY the exact verified costs, profits, quantities, and item names calculated above! Format clickable AH items as [[ah:<Exact Item Name>]] (no icon), note the scan age (Blizzard hourly snapshot), and never invent or alter any copper/silver/gold math.',
+        },
+      };
+    } catch (err: any) {
+      return {
+        toolOutput: {
+          error: String(err?.message || 'Failed to evaluate AH bundles.'),
+        },
+      };
+    }
+  }
   if (name === 'check_auction_price') {
-    const itemName = String(args.itemName || 'Item').trim();
+    const itemName = typeof args.itemName === 'string' ? args.itemName.trim() : '';
+    const itemNames: string[] | undefined = Array.isArray(args.itemNames)
+      ? args.itemNames.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : undefined;
     const region = characterProfile?.region || currentMemory.region || 'US';
     const ruleset = characterProfile?.ruleset || currentMemory.ruleset || 'PvP';
     const faction = characterProfile?.faction || currentMemory.faction || 'Alliance';
 
-    const ahData = await searchAuctionPrices(itemName, {
+    const ahData = await queryAuctionMarket({
+      query: itemName || undefined,
+      itemNames,
+      pairByStripPrefix:
+        typeof args.pairByStripPrefix === 'string' ? args.pairByStripPrefix.trim() : undefined,
+      sortBy: args.sortBy,
+      minSoldPerDay: typeof args.minSoldPerDay === 'number' ? args.minSoldPerDay : undefined,
+      minQuantity: typeof args.minQuantity === 'number' ? args.minQuantity : undefined,
+      minBuyoutCopper: typeof args.minBuyoutCopper === 'number' ? args.minBuyoutCopper : undefined,
+      maxBuyoutCopper: typeof args.maxBuyoutCopper === 'number' ? args.maxBuyoutCopper : undefined,
+      quality: typeof args.quality === 'string' ? args.quality.trim() : undefined,
+      limit: typeof args.limit === 'number' ? args.limit : 20,
+      offset: typeof args.offset === 'number' ? args.offset : 0,
       region,
       ruleset,
       faction,
-      limit: 6,
     });
 
+    const cardLabel = itemName || (itemNames?.length ? `${itemNames.length} Items` : 'Auction Market');
     const auctionCard: AuctionCardData = {
-      itemName,
+      itemName: cardLabel,
       summary:
         String(args.summary || '').trim() ||
         (ahData.items.length > 0
-          ? `Live ${ahData.region} ${ahData.ruleset} ${ahData.faction} lowest buyout prices (tap any item for full breakdown).`
-          : `No active listings found for "${itemName}" on ${region} ${ruleset} ${faction}.`),
+          ? `${ahData.region} ${ahData.ruleset} ${ahData.faction} • ${ahData.scannedAgeText} (tap any item for breakdown).`
+          : `No active listings found for "${cardLabel}" on ${region} ${ruleset} ${faction}.`),
       region: ahData.region,
       ruleset: ahData.ruleset,
       faction: ahData.faction,
-      items: ahData.items,
-      url: `https://bootybaybroker.com/?search=${encodeURIComponent(itemName)}`,
-      altUrl: `https://forevergoblin.trade/?search=${encodeURIComponent(itemName)}`,
+      items: ahData.items.slice(0, 6),
+      url: `https://bootybaybroker.com/?search=${encodeURIComponent(itemName || ahData.items[0]?.name || '')}`,
+      altUrl: `https://forevergoblin.trade/?search=${encodeURIComponent(itemName || ahData.items[0]?.name || '')}`,
     };
     return {
       auctionCard,
@@ -973,17 +1204,48 @@ export async function executeToolCall(
         region: ahData.region,
         ruleset: ahData.ruleset,
         faction: ahData.faction,
+        scannedAgeText: ahData.scannedAgeText,
+        ahCutPct: ahData.ahCutPct,
+        totalMatchedInHouse: ahData.totalMatched,
         attribution: ahData.attribution,
-        verifiedAuctionItems: ahData.items.map((it) => ({
-          name: it.name,
-          lowestBuyout: it.minBuyoutFormatted,
-          marketValue: it.marketFormatted,
-          median: it.medianFormatted,
-          quantityAvailable: it.quantity,
-          listings: it.auctionsCount,
-        })),
+        ...(ahData.missingNames ? { missingNames: ahData.missingNames } : {}),
+        ...(ahData.pairedItems
+          ? {
+              verifiedPairedItems: ahData.pairedItems.map((p) => ({
+                sourceId: p.source.id,
+                sourceName: p.source.name,
+                sourceBuyout: p.source.minBuyoutFormatted,
+                sourceBuyoutCopper: p.source.minBuyoutCopper,
+                sourceQty: p.source.quantity,
+                targetId: p.target.id,
+                targetName: p.target.name,
+                targetBuyout: p.target.minBuyoutFormatted,
+                targetBuyoutCopper: p.target.minBuyoutCopper,
+                targetQty: p.target.quantity,
+                targetSoldPerDay: p.target.soldPerDay,
+                combinedBuyout: p.combinedBuyoutFormatted,
+                combinedBuyoutCopper: p.combinedBuyoutCopper,
+                spreadTargetMinusSource: p.spreadTargetMinusSourceFormatted,
+              })),
+            }
+          : {
+              verifiedAuctionItems: ahData.items.map((it) => ({
+                id: it.id,
+                name: it.name,
+                quality: it.quality,
+                lowestBuyout: it.minBuyoutFormatted,
+                lowestBuyoutCopper: it.minBuyoutCopper,
+                marketValue: it.marketFormatted,
+                median: it.medianFormatted,
+                discountVsMarketPct: it.discountVsMarketPct,
+                change24hPct: it.change24hPct,
+                quantityAvailable: it.quantity,
+                listings: it.auctionsCount,
+                soldPerDay: it.soldPerDay,
+              })),
+            }),
         instruction:
-          'List ONLY the exact verified item names and exact lowestBuyout prices from verifiedAuctionItems above. Format clickable auction items inline as [[ah:<Exact Item Name>]] (no icon). Never guess prices or wrap "Auction House" in [[item:...]].',
+          'Use ONLY exact verified item names and exact prices above (format inline AH items as [[ah:<Exact Item Name>]] with no icon). For multi-item totals, crafting profits, or category rankings, call calculate_ah_bundles (and batch_lookup_item_details if you need to verify recipe mats, tiers, or quest item quantities like x200) rather than doing mental math!',
       },
     };
   }
@@ -1039,7 +1301,12 @@ CORE RULES:
      - Use mode="plan" when building on top of the player's current synced talents: copy their EXACT Current Allocated Talents, and add ONLY up to (targetLevel - currentLevel) new points into legally unlocked rows/prerequisites.
      - Use mode="respec" when proposing a fresh build or switching specs (e.g., PvP Feral respec).
      - Self-Correction: If show_talent_build returns selfCorrectionRequired=true or rejectedAllocations, call show_talent_build AGAIN immediately using ONLY talents from legallyReachableTalents before answering. Your final written reply MUST match verifiedCurrentTalents, verifiedPlannedAdditions, pointsAdded, and verifiedFinalSplit from the final toolOutput verbatim!
-   - **Live Auction House Prices & Crates (check_auction_price):** Whenever the user asks about Auction House prices, gold-making mats, or merchant faction rep crates (search "Waylaid Crate"!), ALWAYS call check_auction_price first. List specific verified item names with their exact lowest buyout prices from verifiedAuctionItems for the player's region, ruleset, and faction—never invent price ranges!
+   - **Live Auction House Optimization, Arbitrage & Crafting Profit (check_auction_price + batch_lookup_item_details + calculate_ah_bundles):**
+     - For simple price checks or crates (search "Waylaid Crate"), call check_auction_price.
+     - For **deals / flips / underpriced items**, call check_auction_price with sortBy="discount_vs_market" (and minSoldPerDay so you recommend liquid items that actually sell).
+     - For **paired items** (such as "<Prefix><Target>" + "<Target>", e.g. Craftsman's Writs + completion items, Patterns/Recipes/Plans + crafted outputs), use check_auction_price with pairByStripPrefix (e.g. "Craftsman's Writ: ") and limit=40 to scan the ENTIRE house in one call instead of looping!
+     - Before finalizing any calculation that depends on **item tiers, recipe ingredients/reagents, or quest-required quantities** (like stackable consumables requiring x5 or x200), call batch_lookup_item_details (set includeStartedQuest=true for quest-starting items!) to verify exact tiers, mats, and quantities in parallel.
+     - For **ANY multi-item total cost, crafting-to-sell profit margin, buy-vs-sell comparison, or category optimization**, ALWAYS call calculate_ah_bundles so the app performs exact copper/silver/gold arithmetic, verifies stock availability, and deducts the exact AH cut (5% Alliance/Horde, 15% Neutral). Never do multi-item gold math in your head or guess prices! Note scan freshness (Blizzard publishes hourly AH snapshots, so live in-game buyouts can shift slightly between scans).
    - **BiS & Target-Level Gear Previews (show_gear_loadout):** Whenever the user asks for BiS gear, target-level gear (e.g., Lv.39 twink/leveling set), or profession + dungeon/quest gear loadouts, ALWAYS call show_gear_loadout with recommended items per slot and their exact source (respecting any constraints like no BoE rares/epics). The app overlays your picks onto their interactive Paper-Doll character display.
    - **Inline Entity Tags (MANDATORY FOR SPELLS, ITEMS, AH ITEMS, AND LOCATIONS):**
      - Spells/Abilities: [[spell:<Spell Name>]] (example: [[spell:Regrowth]], [[spell:Abolish Poison]]). Do NOT include numeric IDs or icon filenames; the app resolves official Classic icons and level-matched highest-rank tooltips automatically.

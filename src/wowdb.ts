@@ -1401,13 +1401,115 @@ export function fetchEntityTooltip(
       rankLabel,
       iconUrl: null,
       qualityColor: '#f5b041',
-      metaLine: rankLabel || (kind === 'spell' ? 'Classic Spell' : 'Classic Item'),
+      metaLine: rankLabel || (kind === 'spell' ? 'WoW: Forever Spell' : 'WoW: Forever Item'),
       bodyLines: ['Live Wowhead tooltip unavailable offline.'],
     };
   })();
 
   TOOLTIP_CACHE.set(cacheKey, promise);
   return promise;
+}
+
+export async function batchLookupForeverEntities(opts: {
+  type?: 'item' | 'spell' | 'quest';
+  queries: (string | number)[];
+  includeStartedQuest?: boolean;
+}): Promise<
+  {
+    query: string;
+    id?: number;
+    name?: string;
+    quality?: string;
+    tooltipLines: string[];
+    startedQuestSummary?: string;
+    found: boolean;
+  }[]
+> {
+  const kind = opts.type || 'item';
+  const targetTypeNum = kind === 'spell' ? 6 : kind === 'quest' ? 5 : 3;
+  const list = (opts.queries || []).slice(0, 25);
+  const results = new Array(list.length);
+
+  let cursor = 0;
+  const concurrency = Math.min(6, list.length || 1);
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < list.length) {
+        const idx = cursor++;
+        const raw = list[idx];
+        const qStr = String(raw ?? '').trim();
+        if (!qStr) {
+          results[idx] = { query: '', tooltipLines: [], found: false };
+          continue;
+        }
+        try {
+          let entityId: number | undefined;
+          let sugQuestId: number | undefined;
+          if (/^\d+$/.test(qStr)) {
+            entityId = Number(qStr);
+          } else {
+            const sugs = await fetchSuggestions(qStr, 'forever');
+            const lower = qStr.toLowerCase();
+            const matched =
+              sugs.find((s) => Number(s?.type) === targetTypeNum && String(s?.name || '').toLowerCase() === lower) ||
+              sugs.find((s) => Number(s?.type) === targetTypeNum);
+            if (matched?.id) entityId = Number(matched.id);
+            if (opts.includeStartedQuest && kind === 'item') {
+              const qHit =
+                sugs.find((s) => Number(s?.type) === 5 && String(s?.name || '').toLowerCase() === lower) ||
+                sugs.find((s) => Number(s?.type) === 5);
+              if (qHit?.id) sugQuestId = Number(qHit.id);
+            }
+          }
+
+          if (!entityId) {
+            results[idx] = { query: qStr, tooltipLines: [], found: false };
+            continue;
+          }
+
+          const tip = await fetchTooltipPayload(kind, entityId);
+          const lines = tip?.tooltipLines || [];
+          let startedQuestSummary: string | undefined;
+
+          if (opts.includeStartedQuest && kind === 'item') {
+            const beginsQuest = lines.some((l) => /begins a quest/i.test(l));
+            if (beginsQuest) {
+              let qId = sugQuestId;
+              if (!qId && tip?.name) {
+                const qSugs = await fetchSuggestions(tip.name, 'forever');
+                const qHit =
+                  qSugs.find((s) => Number(s?.type) === 5 && String(s?.name || '').toLowerCase() === tip.name!.toLowerCase()) ||
+                  qSugs.find((s) => Number(s?.type) === 5);
+                if (qHit?.id) qId = Number(qHit.id);
+              }
+              if (qId) {
+                const qTip = await fetchTooltipPayload('quest', qId);
+                if (qTip?.tooltipLines?.length) {
+                  startedQuestSummary = qTip.tooltipLines.join(' | ');
+                }
+              }
+            }
+          }
+
+          results[idx] = {
+            query: qStr,
+            id: entityId,
+            name: tip?.name || qStr,
+            ...(kind === 'item' && tip?.quality !== undefined
+              ? { quality: normalizeQualityName(tip.quality) }
+              : {}),
+            tooltipLines: lines.slice(0, 14),
+            ...(startedQuestSummary ? { startedQuestSummary } : {}),
+            found: lines.length > 0 || Boolean(tip?.name),
+          };
+        } catch {
+          results[idx] = { query: qStr, tooltipLines: [], found: false };
+        }
+      }
+    })
+  );
+
+  return results;
 }
 
 export const CLASS_SPECS: Record<string, string[]> = {

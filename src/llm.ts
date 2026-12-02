@@ -125,7 +125,9 @@ export async function runAgentTurn(
     role: m.role === 'user' ? 'user' : 'model',
     parts: [{ text: m.text }],
   }));
-  for (let step = 0; step < 6; step++) {
+  const MAX_TOOL_STEPS = 10;
+  let hadApiError = false;
+  for (let step = 0; step < MAX_TOOL_STEPS; step++) {
     const { status, data } = await postGeminiWithRetry(endpoint, apiKey, {
       systemInstruction: {
         parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
@@ -136,6 +138,7 @@ export async function runAgentTurn(
     });
 
     if (data?.error) {
+      hadApiError = true;
       const hint =
         isTransientGeminiError(status, data) && activePrefs.modelId !== 'gemini-3.5-flash-lite'
           ? '\n\n(Google returned a temporary high-demand spike after retrying. Tap Send to retry or switch to Gemini 3.5 Flash-Lite.)'
@@ -187,11 +190,36 @@ export async function runAgentTurn(
     contents.push({ role: 'user', parts: fnResponseParts });
   }
 
+  // If the model exhausted tool steps without emitting a final text answer, force one final synthesis call without tools
+  if (!finalReply && !hadApiError) {
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          text: 'Stop calling tools and write your complete, clear final answer to the user now based strictly on the verified tool results above.',
+        },
+      ],
+    });
+    const { data: synthData } = await postGeminiWithRetry(endpoint, apiKey, {
+      systemInstruction: {
+        parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
+      },
+      contents,
+      generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
+    });
+    const synthParts = synthData?.candidates?.[0]?.content?.parts || [];
+    finalReply = synthParts
+      .filter((p: any) => p.text && !p.thought)
+      .map((p: any) => p.text)
+      .join('')
+      .trim();
+  }
+
   if (!finalReply && attachedMap) {
     finalReply = `${attachedMap.label} is in ${attachedMap.zone} (${attachedMap.x}, ${attachedMap.y}). Tap the map below to expand.`;
   }
 
-  const replyText = finalReply || 'Updated.';
+  const replyText = finalReply || 'Unable to complete the response — please try asking again.';
 
   // Defense-in-depth: validate any inline [[map:...]] tags against live WoW: Forever NPC / FP / POI data
   const faction = characterProfile?.faction || activePrefs.memory.faction;
