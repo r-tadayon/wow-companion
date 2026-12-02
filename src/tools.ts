@@ -6,6 +6,7 @@ import {
   summarizeProfileForPrompt,
 } from './armory';
 import { searchAuctionPrices } from './auction';
+import { findNearestFlightPaths } from './travel';
 import {
   AuctionCardData,
   CharacterMemory,
@@ -85,6 +86,36 @@ export const GEMINI_TOOLS = [
             pinType: { type: 'STRING' },
           },
           required: ['zone', 'uimapId', 'x', 'y', 'label'],
+        },
+      },
+      {
+        name: 'find_nearest_flight_path',
+        description:
+          'Look up the mathematically nearest VERIFIED official WoW: Forever flight paths (and nearby boats/zeppelins/portals) from the player\'s current pinned location or a specified zone/coordinates, filtered strictly to the player\'s faction, and attach an interactive map card to the #1 closest flight master. ALWAYS call this before answering any flight path / FP / travel question — never guess flight paths from memory.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            zoneName: {
+              type: 'STRING',
+              description: 'Optional zone name (defaults to the player\'s Current Player Location).',
+            },
+            uimapId: {
+              type: 'NUMBER',
+              description: 'Optional UiMap ID (defaults to Current Player Location uimapId).',
+            },
+            x: {
+              type: 'NUMBER',
+              description: 'Optional 0-100 X coordinate (defaults to Current Player Location X).',
+            },
+            y: {
+              type: 'NUMBER',
+              description: 'Optional 0-100 Y coordinate (defaults to Current Player Location Y).',
+            },
+            faction: {
+              type: 'STRING',
+              description: 'Optional faction filter (Alliance or Horde; defaults to player faction).',
+            },
+          },
         },
       },
       {
@@ -323,6 +354,80 @@ export async function executeToolCall(
     const faction = String(args.faction || currentMemory.faction || 'Both').trim();
     const dbResult = await searchClassicDatabase(query, faction);
     return { toolOutput: dbResult };
+  }
+  if (name === 'find_nearest_flight_path') {
+    const zoneName = String(args.zoneName || currentMemory.currentZone || '').trim();
+    const uimapId =
+      typeof args.uimapId === 'number' && Number.isFinite(args.uimapId)
+        ? Math.round(args.uimapId)
+        : currentMemory.currentUimapId;
+    const x =
+      typeof args.x === 'number' && Number.isFinite(args.x)
+        ? args.x
+        : currentMemory.currentX;
+    const y =
+      typeof args.y === 'number' && Number.isFinite(args.y)
+        ? args.y
+        : currentMemory.currentY;
+    const faction = String(
+      args.faction || characterProfile?.faction || currentMemory.faction || 'Alliance'
+    ).trim();
+
+    if (!zoneName && !uimapId) {
+      return {
+        toolOutput: {
+          found: false,
+          error:
+            'No player location is set yet. Ask the user where they are or suggest tapping the Location chip below the character header to pick a spot on the map.',
+        },
+      };
+    }
+
+    try {
+      const fpData = await findNearestFlightPaths({
+        uimapId,
+        zoneName,
+        x,
+        y,
+        faction,
+        limit: 4,
+      });
+
+      const top = fpData.nearestFlightPaths[0];
+      const mapCard: MapCardData | undefined = top
+        ? {
+            zone: top.zone,
+            uimapId: top.uimapId,
+            x: top.x,
+            y: top.y,
+            label: top.npcName ? `${top.name} (${top.npcName})` : `${top.name} Flight Master`,
+            pinType: 'flightpath',
+            url: buildForeverMapUrl(top.uimapId, top.x, top.y, top.name, faction),
+          }
+        : undefined;
+
+      return {
+        mapCard,
+        toolOutput: {
+          found: fpData.nearestFlightPaths.length > 0,
+          wowForeverClientBuild: fpData.build,
+          fromLocation: `${fpData.fromZone} (${fpData.fromX}, ${fpData.fromY})`,
+          faction: fpData.faction,
+          verifiedNearestFlightPaths: fpData.nearestFlightPaths,
+          inZoneFlightPathsForFaction: fpData.inZoneFlightPaths,
+          nearbyBoatsZeppelinsPortals: fpData.nearbyTravelPois,
+          instruction:
+            'ONLY cite flight paths present in verifiedNearestFlightPaths or inZoneFlightPathsForFaction above (extracted from the live WoW: Forever client). NEVER mention non-existent TBC/WotLK/Retail flight paths like Rebel Camp! Use the exact mapTag [[map:...]] provided for every flight path you mention.',
+        },
+      };
+    } catch (err: any) {
+      return {
+        toolOutput: {
+          found: false,
+          error: String(err?.message || 'Failed to query WoW: Forever flight master data.'),
+        },
+      };
+    }
   }
   if (name === 'show_map_pin' || name === 'prepare_dungeon_guide') {
     const isGuide = name === 'prepare_dungeon_guide';
@@ -622,7 +727,7 @@ ${armorySnapshot}
 
 CORE RULES:
 1. Tailor all advice to the user's character in Character Memory, Current Player Location, and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding"), a new zone they moved to, or shares new character details, call update_character_memory immediately.
-   - **Location-Aware Answers:** When the player asks "what's the nearest flight path?", "closest mailbox/repair/innkeeper?", "quests near me?", or "how do I travel to X from here?", ALWAYS use Current Player Location (including their pinned X/Y coordinates when set!) and attach a clickable show_map_pin / [[map:...]] pin to the nearest destination for their faction. If Current Player Location is not set, ask where they are and mention they can tap the Location chip at the top to pick it right on the world map.
+   - **Location-Aware Answers & Verified Flight Paths (STRICT):** When the player asks "what's the nearest flight path?", "closest FP?", "how do I fly/travel from here?", or asks about flight masters/boats/zeppelins, ALWAYS call find_nearest_flight_path FIRST — NEVER guess flight paths from memory (many TBC/WotLK flight paths like Rebel Camp in STV do NOT exist in WoW: Forever, while WoW: Forever has custom Classic+ flight paths in zones like Riverglades and Mount Hyjal!). Only cite flight masters returned by find_nearest_flight_path, using their exact [[map:...]] tags. If Current Player Location is not set, ask where they are and mention they can tap the Location chip at the top to pick it right on the world map.
 2. WOW: FOREVER & CLASSIC-ERA TERMINOLOGY + LINGO FLUENCY (STRICT):
    - Always answer specifically for official **WoW: Forever** (Classic Era 1.12 foundation + official WoW: Forever Classic+ rulesets/features). Never treat WoW: Forever as a private server and never default to Retail (Dragonflight/War Within/Midnight), TBC, WotLK, or Cataclysm mechanics.
    - Use ONLY authentic official **WoW: Forever** talent names, spell names, item names, zones, and mechanics. Note that WoW: Forever is Classic+ with its own reworked talent trees (for example, Druid Feral Combat has "Feral Swiftness", "Lacerate", and "Furor" in Feral Row 1; Restoration has "Bloom", "Living Spirit", and "Wild Growth"). NEVER guess talent names or row tiers from 2005 Vanilla 1.12 memory — ALWAYS read exact names, rows, and prerequisites from "EXACT WoW: Forever <Class> Talent Trees" in the Armory Snapshot above (or call get_class_talents for exact descriptions/other classes). Never default to Retail (Dragonflight/War Within/Midnight) mechanics.
