@@ -1,4 +1,5 @@
 import { buildSystemPrompt, executeToolCall, GEMINI_TOOLS } from './tools';
+import { verifyForeverPin } from './travel';
 import {
   AppPreferences,
   AuctionCardData,
@@ -116,6 +117,7 @@ export async function runAgentTurn(
   let attachedTalent: TalentCardData | undefined;
   let attachedGear: GearLoadoutCardData | undefined;
   let attachedAuction: AuctionCardData | undefined;
+  const toolVerifiedMapTags = new Set<string>();
   let finalReply = '';
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${activePrefs.modelId}:generateContent`;
@@ -164,10 +166,22 @@ export async function runAgentTurn(
         activePrefs = { ...activePrefs, memory: result.updatedMemory };
         await onMemoryUpdated(activePrefs);
       }
-      if (result.mapCard) attachedMap = result.mapCard;
+      if (result.mapCard) {
+        attachedMap = result.mapCard;
+        toolVerifiedMapTags.add(
+          `${result.mapCard.uimapId}|${result.mapCard.x}|${result.mapCard.y}`
+        );
+      }
       if (result.talentCard) attachedTalent = result.talentCard;
       if (result.gearCard) attachedGear = result.gearCard;
       if (result.auctionCard) attachedAuction = result.auctionCard;
+      // Record any verified [[map:...]] tags returned inside toolOutput
+      try {
+        const outJson = JSON.stringify(result.toolOutput || {});
+        for (const tm of outJson.matchAll(/\[\[map:(\d+)\|([\d.]+)\|([\d.]+)\|/g)) {
+          toolVerifiedMapTags.add(`${Number(tm[1])}|${Number(tm[2])}|${Number(tm[3])}`);
+        }
+      } catch {}
       fnResponseParts.push({ functionResponse: { name, response: result.toolOutput } });
     }
     contents.push({ role: 'user', parts: fnResponseParts });
@@ -178,10 +192,53 @@ export async function runAgentTurn(
   }
 
   const replyText = finalReply || 'Updated.';
-  await prefetchEntitiesInText(replyText);
+
+  // Defense-in-depth: validate any inline [[map:...]] tags against live WoW: Forever NPC / FP / POI data
+  const faction = characterProfile?.faction || activePrefs.memory.faction;
+  const mapTagRegex = /\[\[map:(\d+)\|([\d.]+)\|([\d.]+)\|([^|\]]+)\|([^\]]+)\]\]/g;
+  const tagMatches = Array.from(replyText.matchAll(mapTagRegex));
+  let sanitizedReply = replyText;
+  if (tagMatches.length > 0) {
+    const replacements = await Promise.all(
+      tagMatches.map(async (m) => {
+        const full = m[0];
+        const uimapId = Number(m[1]);
+        const x = Number(m[2]);
+        const y = Number(m[3]);
+        const zone = m[4].trim();
+        const label = m[5].trim();
+        const coordKey = `${uimapId}|${x}|${y}`;
+        if (toolVerifiedMapTags.has(coordKey)) {
+          return { full, next: full };
+        }
+        try {
+          const check = await verifyForeverPin({ label, zone, uimapId, x, y, faction });
+          if (!check.verified) {
+            return { full, next: `${label} (unverified)` };
+          }
+          if (check.snapped) {
+            return {
+              full,
+              next: `[[map:${check.uimapId}|${check.x}|${check.y}|${check.zone}|${check.label}]]`,
+            };
+          }
+          // Not returned by any tool and not matched to a live NPC/FP/POI — strip guessed coordinates
+          return { full, next: zone };
+        } catch {}
+        return { full, next: zone };
+      })
+    );
+    for (const r of replacements) {
+      if (r.next !== r.full) {
+        sanitizedReply = sanitizedReply.split(r.full).join(r.next);
+      }
+    }
+  }
+
+  await prefetchEntitiesInText(sanitizedReply);
 
   return {
-    reply: replyText,
+    reply: sanitizedReply,
     mapCard: attachedMap,
     talentCard: attachedTalent,
     gearCard: attachedGear,

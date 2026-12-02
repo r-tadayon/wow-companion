@@ -6,7 +6,7 @@ import {
   summarizeProfileForPrompt,
 } from './armory';
 import { searchAuctionPrices } from './auction';
-import { findNearestFlightPaths } from './travel';
+import { findNearestFlightPaths, searchForeverNpcs, verifyForeverPin } from './travel';
 import {
   AuctionCardData,
   CharacterMemory,
@@ -86,6 +86,30 @@ export const GEMINI_TOOLS = [
             pinType: { type: 'STRING' },
           },
           required: ['zone', 'uimapId', 'x', 'y', 'label'],
+        },
+      },
+      {
+        name: 'find_forever_npc',
+        description:
+          'Search the LIVE official WoW: Forever NPC database (15,500+ verified NPCs with exact zone and (x, y) spawn coordinates, sorted by proximity when player location is set). ALWAYS call this BEFORE naming or giving coordinates for ANY NPC, vendor, Supply Officer, Inventory Intake, Waylaid Crate turn-in, trainer, quartermaster, auctioneer, innkeeper, or quest giver! Never guess NPC names or coordinates from memory.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description:
+                'NPC name, title, or role (e.g., "Waylaid Crate", "Supply Officer", "Inventory Intake", "Marcy Baker", "Leatherworking Trainer", "Auctioneer", "Cooking Supplies").',
+            },
+            zoneName: {
+              type: 'STRING',
+              description: 'Optional zone filter (e.g., "Stormwind City", "Redridge Mountains", "Stranglethorn Vale"). Omit to search all zones.',
+            },
+            faction: {
+              type: 'STRING',
+              description: 'Optional faction filter (Alliance or Horde; defaults to player faction).',
+            },
+          },
+          required: ['query'],
         },
       },
       {
@@ -355,6 +379,63 @@ export async function executeToolCall(
     const dbResult = await searchClassicDatabase(query, faction);
     return { toolOutput: dbResult };
   }
+  if (name === 'find_forever_npc') {
+    const query = String(args.query || '').trim();
+    const zoneName = typeof args.zoneName === 'string' ? args.zoneName.trim() : undefined;
+    const faction = String(
+      args.faction || characterProfile?.faction || currentMemory.faction || 'Alliance'
+    ).trim();
+
+    if (!query) {
+      return { toolOutput: { found: false, error: 'Missing query parameter.' } };
+    }
+
+    try {
+      const npcData = await searchForeverNpcs({
+        query,
+        zoneName: zoneName || undefined,
+        faction,
+        fromUimapId: currentMemory.currentUimapId,
+        fromX: currentMemory.currentX,
+        fromY: currentMemory.currentY,
+        limit: 8,
+      });
+
+      const top = npcData.results[0];
+      const mapCard: MapCardData | undefined = top
+        ? {
+            zone: top.zone,
+            uimapId: top.uimapId,
+            x: top.x,
+            y: top.y,
+            label: top.title ? `${top.name} (${top.title})` : top.name,
+            pinType: 'npc',
+            url: buildForeverMapUrl(top.uimapId, top.x, top.y, top.name, faction),
+          }
+        : undefined;
+
+      return {
+        mapCard,
+        toolOutput: {
+          found: npcData.results.length > 0,
+          query: npcData.query,
+          faction,
+          verifiedNpcs: npcData.results,
+          instruction:
+            npcData.results.length > 0
+              ? 'ONLY cite NPC names, zones, and coordinates from verifiedNpcs above! Copy their exact mapTag [[map:...]] verbatim. NEVER invent other NPC names, capital city turn-ins, or unverified coordinates.'
+              : 'No matching NPC was found in the live WoW: Forever 15,500-NPC database. Try a broader search with find_forever_npc or honestly tell the player you could not verify that NPC/location — NEVER guess coordinates!',
+        },
+      };
+    } catch (err: any) {
+      return {
+        toolOutput: {
+          found: false,
+          error: String(err?.message || 'Failed to query live WoW: Forever NPC index.'),
+        },
+      };
+    }
+  }
   if (name === 'find_nearest_flight_path') {
     const zoneName = String(args.zoneName || currentMemory.currentZone || '').trim();
     const uimapId =
@@ -432,16 +513,52 @@ export async function executeToolCall(
   if (name === 'show_map_pin' || name === 'prepare_dungeon_guide') {
     const isGuide = name === 'prepare_dungeon_guide';
     const dungeonName = String(args.dungeonName || '').trim();
-    const zone = String((isGuide ? args.entranceZone : args.zone) || 'Azeroth');
-    const uimapId = Number(isGuide ? args.entranceUimapId : args.uimapId) || 1453;
-    const x = Number(isGuide ? args.entranceX : args.x) || 50;
-    const y = Number(isGuide ? args.entranceY : args.y) || 50;
-    const label = isGuide ? `${dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
+    let zone = String((isGuide ? args.entranceZone : args.zone) || 'Azeroth');
+    let uimapId = Number(isGuide ? args.entranceUimapId : args.uimapId) || 1453;
+    let x = Number(isGuide ? args.entranceX : args.x) || 50;
+    let y = Number(isGuide ? args.entranceY : args.y) || 50;
+    let label = isGuide ? `${dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
+
+    // Verify show_map_pin against live WoW: Forever NPC / POI / Flight Master database so we never drop pins in water or for fake NPCs
+    let verificationNote: string | undefined;
+    if (!isGuide) {
+      try {
+        const check = await verifyForeverPin({
+          label,
+          zone,
+          uimapId,
+          x,
+          y,
+          faction: characterProfile?.faction || currentMemory.faction,
+        });
+        if (!check.verified) {
+          return {
+            toolOutput: {
+              displayed: false,
+              rejected: true,
+              reason: check.reason,
+              instruction:
+                'STOP: That pin was REJECTED because the NPC/location could not be verified in live WoW: Forever data. Do NOT cite those coordinates or NPC! Call find_forever_npc or find_nearest_flight_path now, or honestly tell the player you cannot verify the exact location.',
+            },
+          };
+        }
+        zone = check.zone;
+        uimapId = check.uimapId;
+        x = check.x;
+        y = check.y;
+        label = check.label;
+        if (check.snapped) {
+          verificationNote = `Coordinates verified and snapped to live ${check.source}: ${zone} (${x}, ${y}).`;
+        }
+      } catch {}
+    }
+
     const mapCard: MapCardData = {
       zone, uimapId, x, y, label,
       pinType: isGuide ? 'dungeon' : String(args.pinType || 'pin'),
       url: buildForeverMapUrl(uimapId, x, y, label, currentMemory.faction),
     };
+    const verifiedMapTag = `[[map:${uimapId}|${x}|${y}|${zone}|${label}]]`;
     const missingFields: string[] = [];
     if (!currentMemory.faction) missingFields.push('faction');
     if (!currentMemory.charClass) missingFields.push('class');
@@ -458,12 +575,27 @@ export async function executeToolCall(
         toolOutput: {
           displayed: true,
           url: mapCard.url,
+          verifiedMapTag,
           missingFields,
           verifiedDungeonData: classicDb,
         },
       };
     }
-    return { mapCard, toolOutput: { displayed: true, url: mapCard.url, missingFields } };
+    return {
+      mapCard,
+      toolOutput: {
+        displayed: true,
+        url: mapCard.url,
+        zone,
+        uimapId,
+        x,
+        y,
+        label,
+        verifiedMapTag,
+        ...(verificationNote ? { verificationNote } : {}),
+        missingFields,
+      },
+    };
   }
   if (name === 'get_class_talents') {
     const charClass = String(
@@ -727,7 +859,12 @@ ${armorySnapshot}
 
 CORE RULES:
 1. Tailor all advice to the user's character in Character Memory, Current Player Location, and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding"), a new zone they moved to, or shares new character details, call update_character_memory immediately.
-   - **Location-Aware Answers & Verified Flight Paths (STRICT):** When the player asks "what's the nearest flight path?", "closest FP?", "how do I fly/travel from here?", or asks about flight masters/boats/zeppelins, ALWAYS call find_nearest_flight_path FIRST — NEVER guess flight paths from memory (many TBC/WotLK flight paths like Rebel Camp in STV do NOT exist in WoW: Forever, while WoW: Forever has custom Classic+ flight paths in zones like Riverglades and Mount Hyjal!). Only cite flight masters returned by find_nearest_flight_path, using their exact [[map:...]] tags. If Current Player Location is not set, ask where they are and mention they can tap the Location chip at the top to pick it right on the world map.
+   - **ZERO-HALLUCINATION TRAVEL & NPC ACCURACY (CRITICAL — TRAVEL TAKES A LONG TIME IN WOW: FOREVER):**
+     - NEVER guess, invent, or recall from memory ANY NPC name, vendor location, turn-in location, flight path, or (x, y) coordinate! A single wrong coordinate wastes 15+ minutes of travel.
+     - **Flight Paths / Travel:** ALWAYS call find_nearest_flight_path FIRST before answering any flight path (FP), flight master, boat, or zeppelin question. Never cite TBC/WotLK/Retail FPs like Rebel Camp.
+     - **NPCs, Vendors, Crate Turn-Ins & Trainers:** ALWAYS call find_forever_npc FIRST before naming ANY NPC or giving coordinates (including Waylaid Crate turn-ins / Azeroth Commerce Authority / Durotar Supply and Logistics, Supply Officers, Inventory Intake, profession trainers, quartermasters, auctioneers, or vendors). Note: WoW: Forever is NOT 2024 Season of Discovery — Waylaid Crate turn-ins are at faction Commerce Hubs (verify exact NPCs & coords via find_forever_npc, never guess capital city Supply Officers!).
+     - **Verified [[map:...]] Tags ONLY:** ONLY output [[map:...]] coordinates returned verbatim by find_forever_npc, find_nearest_flight_path, show_map_pin, or prepare_dungeon_guide. If a tool returns no match or rejects a pin, honestly say "I could not verify that exact NPC or coordinate in live WoW: Forever data" — NEVER fabricate a fallback coordinate!
+     - If Current Player Location is not set when asked location-relative questions, ask where they are and mention they can tap the Location chip below the character header to pick it on the map.
 2. WOW: FOREVER & CLASSIC-ERA TERMINOLOGY + LINGO FLUENCY (STRICT):
    - Always answer specifically for official **WoW: Forever** (Classic Era 1.12 foundation + official WoW: Forever Classic+ rulesets/features). Never treat WoW: Forever as a private server and never default to Retail (Dragonflight/War Within/Midnight), TBC, WotLK, or Cataclysm mechanics.
    - Use ONLY authentic official **WoW: Forever** talent names, spell names, item names, zones, and mechanics. Note that WoW: Forever is Classic+ with its own reworked talent trees (for example, Druid Feral Combat has "Feral Swiftness", "Lacerate", and "Furor" in Feral Row 1; Restoration has "Bloom", "Living Spirit", and "Wild Growth"). NEVER guess talent names or row tiers from 2005 Vanilla 1.12 memory — ALWAYS read exact names, rows, and prerequisites from "EXACT WoW: Forever <Class> Talent Trees" in the Armory Snapshot above (or call get_class_talents for exact descriptions/other classes). Never default to Retail (Dragonflight/War Within/Midnight) mechanics.
