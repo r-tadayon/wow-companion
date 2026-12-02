@@ -93,7 +93,7 @@ export type ClassicDbSearchResult = {
   note?: string;
 };
 
-const ENTITY_STORAGE_KEY = 'wow_classic_entity_cache_v1';
+const ENTITY_STORAGE_KEY = 'wow_forever_entity_cache_v2';
 const MAX_STORED_ENTITIES = 400;
 const FETCH_TIMEOUT_MS = 8000;
 const PREFETCH_CONCURRENCY = 4;
@@ -505,7 +505,7 @@ export function parseWowheadHtml(html: string): string[] {
 
 async function fetchSuggestions(
   query: string,
-  flavor: 'classic' | 'tbc' = 'classic'
+  flavor: 'forever' | 'classic' | 'tbc' = 'forever'
 ): Promise<any[]> {
   const encoded = encodeURIComponent(query);
   const data = await fetchJsonSafe(
@@ -728,8 +728,14 @@ async function fetchTooltipPayload(
   mapZoneId?: number;
   mapCoords?: string;
 } | null> {
-  const data = await fetchJsonSafe(`https://nether.wowhead.com/classic/tooltip/${type}/${id}`);
-  if (!data || typeof data !== 'object') return null;
+  // Query live official WoW: Forever (dataEnv=16) first, falling back to Classic only on 404
+  let data = await fetchJsonSafe(
+    `https://nether.wowhead.com/tooltip/${type}/${id}?dataEnv=16`
+  );
+  if (!data || typeof data !== 'object' || data.error) {
+    data = await fetchJsonSafe(`https://nether.wowhead.com/classic/tooltip/${type}/${id}`);
+  }
+  if (!data || typeof data !== 'object' || data.error) return null;
   const tooltipLines = data.tooltip ? parseWowheadHtml(String(data.tooltip)) : [];
   return {
     name: typeof data.name === 'string' ? data.name : undefined,
@@ -798,10 +804,17 @@ export async function resolveClassicEntity(
   const task = (async (): Promise<ResolvedClassicEntity | null> => {
     try {
       const targetType = type === 'spell' ? 6 : 3;
-      const suggestions = await fetchSuggestions(cleanName, 'classic');
-      let candidates = suggestions.filter((r) => Number(r?.type) === targetType);
+      // Primary: Official live WoW: Forever database (includes Classic+ items, spells, and reworked talents)
+      const foreverSuggestions = await fetchSuggestions(cleanName, 'forever');
+      let candidates = foreverSuggestions.filter((r) => Number(r?.type) === targetType);
 
-      // Fallback 1: Wowhead Classic HTML search Listview if suggestions had no match
+      // Fallback 1: Classic Era suggestions if Forever suggestions had no match
+      if (candidates.length === 0) {
+        const classicSuggestions = await fetchSuggestions(cleanName, 'classic');
+        candidates = classicSuggestions.filter((r) => Number(r?.type) === targetType);
+      }
+
+      // Fallback 2: Classic HTML search Listview
       if (candidates.length === 0) {
         const html = await fetchTextSafe(
           `https://www.wowhead.com/classic/search?q=${encodeURIComponent(cleanName)}`
@@ -812,7 +825,7 @@ export async function resolveClassicEntity(
         }
       }
 
-      // Fallback 2: TBC Classic suggestions for renamed talents/abilities (e.g. Feral Swiftness -> Feline Swiftness ID 24866)
+      // Fallback 3: TBC suggestions for legacy spell aliases
       if (candidates.length === 0) {
         const tbcSuggestions = await fetchSuggestions(cleanName, 'tbc');
         candidates = tbcSuggestions.filter((r) => Number(r?.type) === targetType);
@@ -1057,17 +1070,18 @@ export async function searchClassicDatabase(
 
   await hydrateEntityCache();
 
-  const [suggestions, searchHtml] = await Promise.all([
-    fetchSuggestions(query),
+  const [foreverSuggestions, searchHtml] = await Promise.all([
+    fetchSuggestions(query, 'forever'),
     fetchTextSafe(`https://www.wowhead.com/classic/search?q=${encodeURIComponent(query)}`),
   ]);
+  const suggestions =
+    foreverSuggestions.length > 0 ? foreverSuggestions : await fetchSuggestions(query, 'classic');
 
   const listviews = searchHtml
     ? extractListviewsFromHtml(searchHtml)
     : { quests: [], npcs: [], items: [], spells: [] };
 
-  // If query matches a Classic Zone or Dungeon (type 7), fetch its dedicated zone page
-  // so dungeon guides get the full authoritative list of dungeon quests & drops
+  // If query matches a Zone or Dungeon (type 7), fetch its Classic zone page for quest lists
   const zoneHit = suggestions.find(
     (s) =>
       Number(s?.type) === 7 &&
@@ -1083,67 +1097,68 @@ export async function searchClassicDatabase(
     items: [] as any[],
     spells: [] as any[],
   };
-  if (zoneHit?.id) {
+  if (zoneHit?.id && Number(zoneHit.id) < 10000) {
     const zoneHtml = await fetchTextSafe(`https://www.wowhead.com/classic/zone=${zoneHit.id}`);
     if (zoneHtml) {
       zoneListviews = extractListviewsFromHtml(zoneHtml);
     }
   }
 
-  // Merge quests (zone dungeon quests + search Listview + suggestions), filtering out SoD/SoM duplicates
+  // Merge quests — prioritize live WoW: Forever suggestions FIRST (including new Forever quests),
+  // then Classic zone/search listviews (excluding SoD 70k+ entries from Classic HTML)
   const questMap = new Map<number, any>();
-  for (const q of [...zoneListviews.quests, ...listviews.quests]) {
-    const id = Number(q?.id);
-    if (Number.isFinite(id) && id > 0 && id < 70000 && !questMap.has(id)) {
-      questMap.set(id, q);
-    }
-  }
-  for (const s of suggestions) {
-    if (Number(s?.type) === 5 && !isSeasonalVariant(s)) {
+  for (const s of foreverSuggestions) {
+    if (Number(s?.type) === 5) {
       const id = Number(s?.id);
       if (Number.isFinite(id) && id > 0 && !questMap.has(id)) {
         questMap.set(id, s);
       }
     }
   }
-
-  // Merge NPCs
-  const npcMap = new Map<number, any>();
-  for (const n of [...listviews.npcs, ...zoneListviews.npcs]) {
-    const id = Number(n?.id);
-    if (Number.isFinite(id) && id > 0 && !npcMap.has(id)) npcMap.set(id, n);
+  for (const q of [...zoneListviews.quests, ...listviews.quests]) {
+    const id = Number(q?.id);
+    if (Number.isFinite(id) && id > 0 && id < 70000 && !questMap.has(id)) {
+      questMap.set(id, q);
+    }
   }
-  for (const s of suggestions) {
-    if (Number(s?.type) === 1 && !isSeasonalVariant(s)) {
+
+  // Merge NPCs — live WoW: Forever suggestions first
+  const npcMap = new Map<number, any>();
+  for (const s of foreverSuggestions) {
+    if (Number(s?.type) === 1) {
       const id = Number(s?.id);
       if (Number.isFinite(id) && id > 0 && !npcMap.has(id)) npcMap.set(id, s);
     }
   }
-
-  // Merge Items
-  const itemMap = new Map<number, any>();
-  for (const it of [...listviews.items, ...zoneListviews.items]) {
-    const id = Number(it?.id);
-    if (Number.isFinite(id) && id > 0 && id < 200000 && !itemMap.has(id)) itemMap.set(id, it);
+  for (const n of [...listviews.npcs, ...zoneListviews.npcs]) {
+    const id = Number(n?.id);
+    if (Number.isFinite(id) && id > 0 && !npcMap.has(id)) npcMap.set(id, n);
   }
-  for (const s of suggestions) {
-    if (Number(s?.type) === 3 && !isSeasonalVariant(s)) {
+
+  // Merge Items — live WoW: Forever suggestions FIRST (keeps custom 240k+ Forever items!)
+  const itemMap = new Map<number, any>();
+  for (const s of foreverSuggestions) {
+    if (Number(s?.type) === 3) {
       const id = Number(s?.id);
       if (Number.isFinite(id) && id > 0 && !itemMap.has(id)) itemMap.set(id, s);
     }
   }
-
-  // Merge Spells
-  const spellMap = new Map<number, any>();
-  for (const sp of listviews.spells) {
-    const id = Number(sp?.id);
-    if (Number.isFinite(id) && id > 0 && !spellMap.has(id)) spellMap.set(id, sp);
+  for (const it of [...listviews.items, ...zoneListviews.items]) {
+    const id = Number(it?.id);
+    if (Number.isFinite(id) && id > 0 && id < 200000 && !itemMap.has(id)) itemMap.set(id, it);
   }
-  for (const s of suggestions) {
-    if (Number(s?.type) === 6 && !isSeasonalVariant(s)) {
+
+  // Merge Spells — live WoW: Forever suggestions FIRST
+  const spellMap = new Map<number, any>();
+  for (const s of foreverSuggestions) {
+    if (Number(s?.type) === 6) {
       const id = Number(s?.id);
       if (Number.isFinite(id) && id > 0 && !spellMap.has(id)) spellMap.set(id, s);
     }
+  }
+  for (const sp of listviews.spells) {
+    const id = Number(sp?.id);
+    if (Number.isFinite(id) && id > 0 && !spellMap.has(id)) spellMap.set(id, sp);
   }
 
   // Pre-filter quests by faction side before fetching detailed tooltips
@@ -1198,7 +1213,7 @@ export async function searchClassicDatabase(
         startCoords,
         endNpc: facts.endNpc,
         tooltipSummary: summaryLines.length > 0 ? summaryLines.join(' | ') : undefined,
-        url: `https://www.wowhead.com/classic/quest=${id}`,
+        url: `https://www.wowhead.com/forever/quest=${id}`,
       };
     })
   );
@@ -1231,7 +1246,7 @@ export async function searchClassicDatabase(
           tooltipSummary: tip?.tooltipLines?.length
             ? tip.tooltipLines.slice(0, 4).join(' | ')
             : undefined,
-          url: `https://www.wowhead.com/classic/npc=${id}`,
+          url: `https://www.wowhead.com/forever/npc=${id}`,
         };
       })
   );
@@ -1263,7 +1278,7 @@ export async function searchClassicDatabase(
           tooltipSummary: tip?.tooltipLines?.length
             ? tip.tooltipLines.slice(0, 5).join(' | ')
             : undefined,
-          url: `https://www.wowhead.com/classic/item=${id}`,
+          url: `https://www.wowhead.com/forever/item=${id}`,
         };
       })
   );
@@ -1291,7 +1306,7 @@ export async function searchClassicDatabase(
           tooltipSummary: tip?.tooltipLines?.length
             ? tip.tooltipLines.slice(0, 4).join(' | ')
             : undefined,
-          url: `https://www.wowhead.com/classic/spell=${id}`,
+          url: `https://www.wowhead.com/forever/spell=${id}`,
         };
       })
   );
@@ -1305,10 +1320,10 @@ export async function searchClassicDatabase(
     npcs,
     items,
     spells,
-    source: 'wowhead-classic',
+    source: 'wowhead-forever',
     note:
       totalHits === 0
-        ? 'No live Classic DB results returned (possibly offline or ambiguous query).'
+        ? 'No live WoW: Forever DB results returned (do NOT invent or guess entities).'
         : undefined,
   };
 }

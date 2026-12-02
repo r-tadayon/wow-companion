@@ -6,7 +6,12 @@ import {
   summarizeProfileForPrompt,
 } from './armory';
 import { searchAuctionPrices } from './auction';
-import { findNearestFlightPaths, searchForeverNpcs, verifyForeverPin } from './travel';
+import {
+  findForeverDungeons,
+  findNearestFlightPaths,
+  searchForeverNpcs,
+  verifyForeverPin,
+} from './travel';
 import {
   AuctionCardData,
   CharacterMemory,
@@ -143,15 +148,37 @@ export const GEMINI_TOOLS = [
         },
       },
       {
-        name: 'search_classic_db',
+        name: 'find_forever_dungeon',
         description:
-          'Search the live Classic WoW database for verified faction-filtered quests (Alliance, Horde, or Both), quest givers, pickup zones, NPCs, items, and spells. Call this before answering quest, NPC, or loot questions.',
+          'Look up VERIFIED official WoW: Forever dungeons and raids (including all 9 new WoW: Forever Classic+ dungeons like City of Dalaran, The Drowned City, Krol\'dok Stronghold, Excavation Site: Wetlands, The Hall of Thanes, Ruins of Lordaeron, Alcaz Prison, Blackmaw Hold, The Shaper\'s Terrace) with exact level ranges, exact entrance coordinates, boss lists, and special spots. ALWAYS call this when asked about dungeon locations, dungeon level recommendations, bosses, or what dungeons to run next.',
         parameters: {
           type: 'OBJECT',
           properties: {
             query: {
               type: 'STRING',
-              description: 'Quest title, dungeon name, NPC name, item name, or spell name.',
+              description: 'Optional dungeon/raid name or shorthand (e.g., "The Drowned City", "Dalaran", "Gnomeregan", "SM", "VC", "ZF"). Omit to list dungeons appropriate for a character level.',
+            },
+            level: {
+              type: 'NUMBER',
+              description: 'Optional character level to find appropriate WoW: Forever dungeons for (defaults to player level when query is omitted).',
+            },
+            kind: {
+              type: 'STRING',
+              description: 'Optional filter: "dungeon", "raid", or "all".',
+            },
+          },
+        },
+      },
+      {
+        name: 'search_classic_db',
+        description:
+          'Search the LIVE official WoW: Forever database (Wowhead Forever dataEnv=16 + live 15k-NPC coordinate index) for verified faction-filtered quests, quest givers with exact coordinates, items (including custom WoW: Forever items), spells, and loot. ALWAYS call this BEFORE naming or giving details about ANY quest, item, or loot drop.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description: 'Quest title, dungeon name, item name, spell name, or topic.',
             },
             faction: {
               type: 'STRING',
@@ -373,11 +400,99 @@ export async function executeToolCall(
     if (Array.isArray(args.goals)) next.goals = args.goals.map(String);
     return { updatedMemory: next, toolOutput: { saved: true, memory: next } };
   }
+  if (name === 'find_forever_dungeon') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const rawLevel = Number(args.level);
+    const charLevel =
+      characterProfile?.level || parseInt(currentMemory.level || '0', 10) || undefined;
+    const level =
+      Number.isFinite(rawLevel) && rawLevel > 0 ? Math.round(rawLevel) : query ? charLevel : charLevel;
+    const kind =
+      args.kind === 'dungeon' || args.kind === 'raid' ? args.kind : 'all';
+
+    try {
+      const data = await findForeverDungeons({
+        query: query || undefined,
+        level,
+        kind,
+      });
+      const top = data.dungeons[0];
+      const mapCard: MapCardData | undefined =
+        query && top
+          ? {
+              zone: top.entranceZone,
+              uimapId: top.entranceUimapId,
+              x: top.entranceX,
+              y: top.entranceY,
+              label: `${top.name} Entrance (${top.levelRange})`,
+              pinType: 'dungeon',
+              url: buildForeverMapUrl(
+                top.entranceUimapId,
+                top.entranceX,
+                top.entranceY,
+                `${top.name} Entrance`,
+                characterProfile?.faction || currentMemory.faction
+              ),
+            }
+          : undefined;
+      return {
+        mapCard,
+        toolOutput: {
+          found: data.dungeons.length > 0,
+          wowForeverClientBuild: data.build,
+          verifiedDungeons: data.dungeons,
+          instruction:
+            data.dungeons.length > 0
+              ? 'ONLY cite dungeon names, level ranges, bosses, and exact entrance mapTag [[map:...]] from verifiedDungeons above! Never guess dungeon entrances or Vanilla level ranges.'
+              : 'No matching dungeon was found in the live WoW: Forever dungeon database. Do NOT invent a dungeon location.',
+        },
+      };
+    } catch (err: any) {
+      return {
+        toolOutput: {
+          found: false,
+          error: String(err?.message || 'Failed to query WoW: Forever dungeon database.'),
+        },
+      };
+    }
+  }
   if (name === 'search_classic_db') {
     const query = String(args.query || '').trim();
-    const faction = String(args.faction || currentMemory.faction || 'Both').trim();
+    const faction = String(args.faction || characterProfile?.faction || currentMemory.faction || 'Both').trim();
     const dbResult = await searchClassicDatabase(query, faction);
-    return { toolOutput: dbResult };
+
+    // Cross-reference quest givers against live WoW: Forever 15k-NPC index for verified exact [[map:...]] pins
+    const enrichedQuests = await Promise.all(
+      dbResult.quests.map(async (q) => {
+        if (!q.startNpc) return q;
+        try {
+          const hit = await searchForeverNpcs({
+            query: q.startNpc,
+            faction,
+            limit: 1,
+          });
+          const npc = hit.results[0];
+          if (npc) {
+            return {
+              ...q,
+              startZone: npc.zone,
+              startCoords: `${npc.x}, ${npc.y}`,
+              startMapTag: npc.mapTag,
+            };
+          }
+        } catch {}
+        return q;
+      })
+    );
+
+    return {
+      toolOutput: {
+        ...dbResult,
+        quests: enrichedQuests,
+        instruction:
+          'ONLY cite verified quests, items, spells, and NPCs returned above! Use startMapTag [[map:...]] verbatim when provided. NEVER fabricate quest names, item names, or unverified coordinates.',
+      },
+    };
   }
   if (name === 'find_forever_npc') {
     const query = String(args.query || '').trim();
@@ -519,9 +634,27 @@ export async function executeToolCall(
     let y = Number(isGuide ? args.entranceY : args.y) || 50;
     let label = isGuide ? `${dungeonName || 'Dungeon'} Entrance` : String(args.label || 'Pin');
 
-    // Verify show_map_pin against live WoW: Forever NPC / POI / Flight Master database so we never drop pins in water or for fake NPCs
+    // Verify show_map_pin / prepare_dungeon_guide against live WoW: Forever data
     let verificationNote: string | undefined;
-    if (!isGuide) {
+    let verifiedDungeonMeta: any = undefined;
+    if (isGuide && dungeonName) {
+      try {
+        const dRes = await findForeverDungeons({
+          query: dungeonName,
+          level: characterProfile?.level || parseInt(currentMemory.level || '0', 10) || undefined,
+        });
+        const topD = dRes.dungeons[0];
+        if (topD) {
+          zone = topD.entranceZone;
+          uimapId = topD.entranceUimapId;
+          x = topD.entranceX;
+          y = topD.entranceY;
+          label = `${topD.name} Entrance (${topD.levelRange})`;
+          verifiedDungeonMeta = topD;
+          verificationNote = `Entrance snapped to live WoW: Forever dungeon database (${dRes.build}): ${zone} (${x}, ${y}).`;
+        }
+      } catch {}
+    } else if (!isGuide) {
       try {
         const check = await verifyForeverPin({
           label,
@@ -576,8 +709,12 @@ export async function executeToolCall(
           displayed: true,
           url: mapCard.url,
           verifiedMapTag,
+          ...(verifiedDungeonMeta ? { verifiedForeverDungeon: verifiedDungeonMeta } : {}),
+          ...(verificationNote ? { verificationNote } : {}),
           missingFields,
           verifiedDungeonData: classicDb,
+          instruction:
+            'Use verifiedForeverDungeon (exact entrance mapTag, levelRange, bosses, specialSpots) and verifiedDungeonData above verbatim! Do NOT invent bosses, level ranges, quests, or unverified coordinates.',
         },
       };
     }
@@ -729,6 +866,9 @@ export async function executeToolCall(
       }
     }
 
+    const rejectedUnverifiedItems: string[] = [];
+    const verifiedUpgradeNames: string[] = [];
+
     const resolvedPlanned = await Promise.all(
       rawItems.slice(0, 18).map(async (entry) => {
         const slot = normalizeGearSlot(String(entry?.slot || ''));
@@ -744,18 +884,25 @@ export async function executeToolCall(
           } as EquippedItem;
         }
         const resolved = await resolveClassicEntity('item', itemName);
-        const quality = String(resolved?.quality || entry?.quality || 'rare').toLowerCase();
-        const iconSlug = resolved?.icon || 'inv_misc_questionmark';
+        if (!resolved || !resolved.id || resolved.id === '0') {
+          rejectedUnverifiedItems.push(
+            `"${itemName}" (${slot.label}) could not be verified in live WoW: Forever item database.`
+          );
+          return null;
+        }
+        const quality = String(resolved.quality || entry?.quality || 'rare').toLowerCase();
+        const iconSlug = resolved.icon || 'inv_misc_questionmark';
         const item: EquippedItem = {
           slotType: slot.type,
           slotName: slot.label,
-          itemId: Number(resolved?.id || 0),
-          name: resolved?.name || itemName,
+          itemId: Number(resolved.id),
+          name: resolved.name,
           quality,
           iconUrl: `https://wow.zamimg.com/images/wow/icons/medium/${iconSlug}.jpg`,
           source: source || 'Recommended Upgrade',
           isPlanned: true,
         };
+        verifiedUpgradeNames.push(`${slot.label}: ${resolved.name}`);
         return item;
       })
     );
@@ -783,6 +930,12 @@ export async function executeToolCall(
         displayed: true,
         slotsShown: gearCard.items.length,
         plannedUpgrades: gearCard.items.filter((i) => i.isPlanned).length,
+        verifiedUpgrades: verifiedUpgradeNames,
+        rejectedUnverifiedItems,
+        instruction:
+          rejectedUnverifiedItems.length > 0
+            ? 'One or more suggested items were NOT found in the live WoW: Forever item database and were removed from the paper-doll. ONLY mention items listed in verifiedUpgrades (or verify replacement items via search_classic_db first). NEVER recommend nonexistent items!'
+            : 'All upgrades verified in live WoW: Forever item DB. Mention ONLY items from verifiedUpgrades and your synced equipment.',
       },
     };
   }
@@ -859,11 +1012,15 @@ ${armorySnapshot}
 
 CORE RULES:
 1. Tailor all advice to the user's character in Character Memory, Current Player Location, and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding"), a new zone they moved to, or shares new character details, call update_character_memory immediately.
-   - **ZERO-HALLUCINATION TRAVEL & NPC ACCURACY (CRITICAL — TRAVEL TAKES A LONG TIME IN WOW: FOREVER):**
-     - NEVER guess, invent, or recall from memory ANY NPC name, vendor location, turn-in location, flight path, or (x, y) coordinate! A single wrong coordinate wastes 15+ minutes of travel.
-     - **Flight Paths / Travel:** ALWAYS call find_nearest_flight_path FIRST before answering any flight path (FP), flight master, boat, or zeppelin question. Never cite TBC/WotLK/Retail FPs like Rebel Camp.
-     - **NPCs, Vendors, Crate Turn-Ins & Trainers:** ALWAYS call find_forever_npc FIRST before naming ANY NPC or giving coordinates (including Waylaid Crate turn-ins / Azeroth Commerce Authority / Durotar Supply and Logistics, Supply Officers, Inventory Intake, profession trainers, quartermasters, auctioneers, or vendors). Note: WoW: Forever is NOT 2024 Season of Discovery — Waylaid Crate turn-ins are at faction Commerce Hubs (verify exact NPCs & coords via find_forever_npc, never guess capital city Supply Officers!).
-     - **Verified [[map:...]] Tags ONLY:** ONLY output [[map:...]] coordinates returned verbatim by find_forever_npc, find_nearest_flight_path, show_map_pin, or prepare_dungeon_guide. If a tool returns no match or rejects a pin, honestly say "I could not verify that exact NPC or coordinate in live WoW: Forever data" — NEVER fabricate a fallback coordinate!
+   - **MANDATORY LIVE LOOKUP MATRIX (ZERO HALLUCINATIONS — WOW: FOREVER DIFFERS FROM BOTH 2005 CLASSIC AND 2024 SOD!):**
+     Travel takes a long time in WoW: Forever, and many NPCs, quests, items, dungeons, and talents have changed from Vanilla Classic and Season of Discovery. NEVER guess from memory — ALWAYS call the matching live verification tool FIRST:
+     1. **Flight Paths / Boats / Zeppelins / Portals** -> ALWAYS call find_nearest_flight_path FIRST. Never cite TBC/WotLK FPs like Rebel Camp.
+     2. **NPCs, Vendors, Trainers, Quartermasters & Waylaid Crate Turn-Ins** -> ALWAYS call find_forever_npc FIRST. Never guess capital-city SoD Supply Officers or unverified coords.
+     3. **Dungeons, Raids, Bosses, Level Ranges & Entrances** -> ALWAYS call find_forever_dungeon (or prepare_dungeon_guide for full dungeon guides) FIRST. Includes all 9 new WoW: Forever dungeons (e.g. City of Dalaran, The Drowned City, Krol'dok Stronghold, Excavation Site: Wetlands, etc.) and updated Classic level ranges.
+     4. **Quests, Items, Spells & Loot** -> ALWAYS call search_classic_db FIRST (queries live WoW: Forever DB dataEnv=16 + live NPC coords). Never invent quest givers, quest chains, or item stats.
+     5. **Auction House Prices, Crates & Mats** -> ALWAYS call check_auction_price FIRST. Never invent price ranges.
+     6. **Talents & Builds** -> ONLY use exact talent names, rows, and prerequisites from "EXACT WoW: Forever <Class> Talent Trees" above or get_class_talents, rendered via show_talent_build.
+     - **Verified [[map:...]] Tags ONLY & Strict Honesty:** ONLY output [[map:...]] tags copied verbatim from tool outputs. If a tool returns no match or rejects an entity/pin, honestly say "I could not verify that in live WoW: Forever data" — NEVER fabricate a fallback NPC, item, quest, or coordinate!
      - If Current Player Location is not set when asked location-relative questions, ask where they are and mention they can tap the Location chip below the character header to pick it on the map.
 2. WOW: FOREVER & CLASSIC-ERA TERMINOLOGY + LINGO FLUENCY (STRICT):
    - Always answer specifically for official **WoW: Forever** (Classic Era 1.12 foundation + official WoW: Forever Classic+ rulesets/features). Never treat WoW: Forever as a private server and never default to Retail (Dragonflight/War Within/Midnight), TBC, WotLK, or Cataclysm mechanics.

@@ -672,6 +672,29 @@ export async function verifyForeverPin(opts: {
     };
   }
 
+  // 3b. Check live WoW: Forever dungeons & raids entrances
+  try {
+    const dng = await findForeverDungeons({ query: cleanLabel.replace(/\bentrance\b/i, '').trim() });
+    if (dng.dungeons.length > 0 && normLabel.length >= 4) {
+      const topD = dng.dungeons[0];
+      if (
+        normLabel.includes(normText(topD.name)) ||
+        normText(topD.name).includes(normLabel.replace(/\bentrance\b/g, '').trim())
+      ) {
+        return {
+          verified: true,
+          snapped: true,
+          zone: topD.entranceZone,
+          uimapId: topD.entranceUimapId,
+          x: topD.entranceX,
+          y: topD.entranceY,
+          label: `${topD.name} Entrance`,
+          source: 'WoW: Forever Live Dungeon Database',
+        };
+      }
+    }
+  } catch {}
+
   // 4. If label looks like a specific NPC name/title (e.g. "Supply Officer Cutler") and wasn't found in 15,500+ NPCs, REJECT!
   const looksLikeSpecificNpc =
     NPC_LIKE_LABEL_RE.test(cleanLabel) ||
@@ -705,5 +728,219 @@ export async function verifyForeverPin(opts: {
     y: Math.max(0, Math.min(100, Math.round(opts.y * 10) / 10)),
     label: cleanLabel,
     source: 'Map Landmark',
+  };
+}
+
+// ---------- Live WoW: Forever Dungeons & Raids Database (37 verified instances) ----------
+
+const INSTANCES_CACHE_KEY = 'wow_forever_atlas_instances_v1';
+
+type RawAtlasInstance = {
+  id: string;
+  name: string;
+  kind?: string;
+  levels?: [number, number];
+  parentZone?: number;
+  entrance?: [number, number];
+  encounters?: { name: string; order?: number }[];
+  spots?: { name?: string; where?: string; group?: string }[];
+};
+
+export type VerifiedForeverDungeon = {
+  id: string;
+  name: string;
+  kind: 'dungeon' | 'raid';
+  minLevel: number;
+  maxLevel: number;
+  levelRange: string;
+  entranceZone: string;
+  entranceUimapId: number;
+  entranceX: number;
+  entranceY: number;
+  bosses: string[];
+  specialSpots: string[];
+  mapTag: string;
+};
+
+const DUNGEON_ALIASES: Record<string, string> = {
+  rfc: 'ragefire-chasm',
+  wc: 'wailing-caverns',
+  vc: 'deadmines',
+  dm: 'deadmines',
+  sfk: 'shadowfang-keep',
+  stocks: 'stockade',
+  stockades: 'stockade',
+  bfd: 'blackfathom-deeps',
+  gnomer: 'gnomeregan',
+  rfk: 'razorfen-kraul',
+  sm: 'scarlet-monastery',
+  rfd: 'razorfen-downs',
+  ulda: 'uldaman',
+  zf: 'zulfarrak',
+  mara: 'maraudon',
+  st: 'sunken-temple',
+  'sunken temple': 'sunken-temple',
+  brd: 'blackrock-depths',
+  lbrs: 'blackrock-spire',
+  ubrs: 'blackrock-spire',
+  brs: 'blackrock-spire',
+  dmn: 'dire-maul-north',
+  dmw: 'dire-maul-west',
+  dme: 'dire-maul-east',
+  scholo: 'scholomance',
+  strat: 'stratholme',
+  mc: 'molten-core',
+  bwl: 'blackwing-lair',
+  ony: 'onyxias-lair',
+  zg: 'zulgurub',
+  aq20: 'ruins-of-ahnqiraj',
+  aq40: 'temple-of-ahnqiraj',
+  naxx: 'naxxramas',
+  dalaran: 'city-of-dalaran',
+  drowned: 'drowned-city',
+  kroldok: 'kroldok-stronghold',
+  alcaz: 'alcaz-prison',
+  blackmaw: 'blackmaw-hold',
+  shapers: 'shapers-terrace',
+  thanes: 'hall-of-thanes',
+  lordaeron: 'ruins-of-lordaeron',
+};
+
+let memInstances: { fetchedAt: number; build: string; rows: RawAtlasInstance[] } | null = null;
+
+async function loadForeverInstances(): Promise<{ build: string; rows: RawAtlasInstance[] }> {
+  if (memInstances && Date.now() - memInstances.fetchedAt < TRAVEL_CACHE_TTL_MS) {
+    return { build: memInstances.build, rows: memInstances.rows };
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(INSTANCES_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { fetchedAt: number; build: string; rows: RawAtlasInstance[] };
+      if (parsed && Array.isArray(parsed.rows) && Date.now() - parsed.fetchedAt < TRAVEL_CACHE_TTL_MS) {
+        memInstances = parsed;
+        return { build: parsed.build, rows: parsed.rows };
+      }
+    }
+  } catch {}
+
+  const res = await fetch('https://foreverwowmap.com/data/instances.js', {
+    headers: { Accept: 'application/javascript, text/plain, */*' },
+  });
+  if (!res.ok) {
+    throw new Error(`Could not load WoW: Forever dungeon database (HTTP ${res.status}).`);
+  }
+  const txt = await res.text();
+  const parsed = stripWindowAssign(txt, 'ATLAS_INSTANCES');
+  const rows: RawAtlasInstance[] = Array.isArray(parsed?.instances) ? parsed.instances : [];
+  const build = String(parsed?.source?.forever_build || 'WoW: Forever');
+  memInstances = { fetchedAt: Date.now(), build, rows };
+  try {
+    await AsyncStorage.setItem(INSTANCES_CACHE_KEY, JSON.stringify(memInstances));
+  } catch {}
+  return { build, rows };
+}
+
+export async function findForeverDungeons(opts: {
+  query?: string;
+  level?: number;
+  kind?: 'dungeon' | 'raid' | 'all';
+}): Promise<{
+  build: string;
+  dungeons: VerifiedForeverDungeon[];
+}> {
+  const [atlas, instBundle] = await Promise.all([loadAtlasBundle(), loadForeverInstances()]);
+  const mapById = new Map<number, AtlasMapRow>(atlas.maps.map((m) => [m.uiMapID, m]));
+
+  const validInstances = instBundle.rows.filter(
+    (d) =>
+      (d.kind === 'dungeon' || d.kind === 'raid') &&
+      typeof d.parentZone === 'number' &&
+      Array.isArray(d.entrance) &&
+      d.entrance.length >= 2
+  );
+
+  const toVerified = (d: RawAtlasInstance): VerifiedForeverDungeon => {
+    const minLevel = Number(d.levels?.[0] || 1);
+    const maxLevel = Number(d.levels?.[1] || minLevel);
+    const entranceUimapId = Number(d.parentZone || 1453);
+    const entranceZone = mapById.get(entranceUimapId)?.name || `Zone ${entranceUimapId}`;
+    const entranceX = Math.round(Number(d.entrance?.[0] || 50) * 10) / 10;
+    const entranceY = Math.round(Number(d.entrance?.[1] || 50) * 10) / 10;
+    const bosses = Array.isArray(d.encounters)
+      ? d.encounters.map((e) => String(e?.name || '').trim()).filter(Boolean)
+      : [];
+    const specialSpots = Array.isArray(d.spots)
+      ? d.spots
+          .slice(0, 4)
+          .map((s) => `${s.name || s.group || 'Spot'}${s.where ? `: ${s.where}` : ''}`)
+      : [];
+    return {
+      id: d.id,
+      name: d.name,
+      kind: d.kind === 'raid' ? 'raid' : 'dungeon',
+      minLevel,
+      maxLevel,
+      levelRange: minLevel === maxLevel ? `Lv.${minLevel}` : `Lv.${minLevel}-${maxLevel}`,
+      entranceZone,
+      entranceUimapId,
+      entranceX,
+      entranceY,
+      bosses,
+      specialSpots,
+      mapTag: `[[map:${entranceUimapId}|${entranceX}|${entranceY}|${entranceZone}|${d.name} Entrance]]`,
+    };
+  };
+
+  const kindFilter = opts.kind && opts.kind !== 'all' ? opts.kind : undefined;
+  let pool = validInstances.filter((d) => !kindFilter || d.kind === kindFilter);
+
+  const rawQuery = (opts.query || '').trim();
+  if (rawQuery) {
+    const q = normText(rawQuery);
+    // Disambiguate "dm" by level when provided (50+ = Dire Maul, else Deadmines)
+    let aliasId = DUNGEON_ALIASES[q];
+    if (q === 'dm' && opts.level && opts.level >= 48) {
+      aliasId = 'dire-maul';
+    }
+
+    const scored = pool
+      .map((d) => {
+        const dn = normText(d.name);
+        const did = normText(d.id);
+        let score = 0;
+        if (aliasId && (d.id === aliasId || d.id.startsWith(aliasId))) score += 120;
+        if (dn === q || did === q) score += 110;
+        else if (dn.includes(q) || q.includes(dn)) score += 80;
+        else {
+          const words = q.split(' ').filter((w) => w.length >= 3);
+          if (words.length > 0 && words.every((w) => dn.includes(w))) score += 65;
+        }
+        return { d, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    return {
+      build: instBundle.build,
+      dungeons: scored.slice(0, 6).map((x) => toVerified(x.d)),
+    };
+  }
+
+  if (typeof opts.level === 'number' && Number.isFinite(opts.level) && opts.level > 0) {
+    const lv = Math.round(opts.level);
+    const inRange = pool
+      .map(toVerified)
+      .filter((d) => lv >= d.minLevel - 3 && lv <= d.maxLevel + 4)
+      .sort((a, b) => Math.abs((a.minLevel + a.maxLevel) / 2 - lv) - Math.abs((b.minLevel + b.maxLevel) / 2 - lv));
+    return {
+      build: instBundle.build,
+      dungeons: inRange.slice(0, 8),
+    };
+  }
+
+  return {
+    build: instBundle.build,
+    dungeons: pool.map(toVerified).sort((a, b) => a.minLevel - b.minLevel),
   };
 }

@@ -566,10 +566,21 @@ export function EntityTooltipCard({
         }
 
         if (target.id && target.id !== '0') {
-          const res = await fetch(`https://nether.wowhead.com/classic/tooltip/${target.type}/${target.id}`, {
-            headers: { 'User-Agent': CLASSIC_DB_USER_AGENT, Accept: 'application/json' },
-          });
-          const data = await res.json();
+          let data: any = null;
+          try {
+            const res = await fetch(
+              `https://nether.wowhead.com/tooltip/${target.type}/${target.id}?dataEnv=16`,
+              { headers: { 'User-Agent': CLASSIC_DB_USER_AGENT, Accept: 'application/json' } }
+            );
+            if (res.ok) data = await res.json();
+          } catch {}
+          if (!data || data?.error) {
+            const res = await fetch(
+              `https://nether.wowhead.com/classic/tooltip/${target.type}/${target.id}`,
+              { headers: { 'User-Agent': CLASSIC_DB_USER_AGENT, Accept: 'application/json' } }
+            );
+            data = await res.json().catch(() => null);
+          }
           if (cancelled) return;
           const cleaned = data?.tooltip ? parseTooltipHtml(String(data.tooltip)) : cachedBody;
           if (data?.icon || data?.quality !== undefined) {
@@ -582,9 +593,9 @@ export function EntityTooltipCard({
                   : prev.quality,
             }));
           }
-          setBody(cleaned || `${target.name} (Classic ID: ${target.id})`);
+          setBody(cleaned || `${target.name} (WoW: Forever ID: ${target.id})`);
         } else {
-          setBody(cachedBody || `${target.name} (Live Classic DB tooltip unavailable offline)`);
+          setBody(cachedBody || `${target.name} (Live WoW: Forever DB tooltip unavailable offline)`);
         }
       } catch {
         if (!cancelled) {
@@ -606,11 +617,10 @@ export function EntityTooltipCard({
     ? QUALITY_TEXT_COLORS[activeEntity.quality.toLowerCase()] || '#f5b041'
     : '#60a5fa';
   const numericId = Number(activeEntity.id);
-  const hasNumericId = Boolean(activeEntity.id && activeEntity.id !== '0' && Number.isFinite(numericId));
-  const isClassicEraId = hasNumericId && numericId > 0 && numericId < 100000;
-  const dbUrl = isClassicEraId
-    ? `https://www.wowhead.com/classic/${activeEntity.type}=${activeEntity.id}`
-    : `https://www.wowhead.com/classic/search?q=${encodeURIComponent(activeEntity.name)}`;
+  const hasNumericId = Boolean(activeEntity.id && activeEntity.id !== '0' && Number.isFinite(numericId) && numericId > 0);
+  const dbUrl = hasNumericId
+    ? `https://www.wowhead.com/forever/${activeEntity.type}=${activeEntity.id}`
+    : `https://www.wowhead.com/forever/search?q=${encodeURIComponent(activeEntity.name)}`;
   const iconUri = activeEntity.iconUrl || getIconUrl(activeEntity.icon);
   const bodyLines = body.split('\n').filter((l) => l.trim().length > 0);
 
