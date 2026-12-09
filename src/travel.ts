@@ -314,10 +314,13 @@ export async function findNearestFlightPaths(opts: {
 
 type RawNpcEntry = [string, string, number, ...number[]];
 
+export type NpcAvailabilityStatus = 'always' | 'phase_locked' | 'event_only';
+
 export type VerifiedForeverNpc = {
   id: number;
   name: string;
   title: string;
+  serviceCategory?: string;
   faction: 'Alliance' | 'Horde' | 'Neutral';
   zone: string;
   uimapId: number;
@@ -325,10 +328,156 @@ export type VerifiedForeverNpc = {
   y: number;
   yards?: number;
   isForeverNew: boolean;
+  availability: NpcAvailabilityStatus;
+  availabilityWarning?: string;
   mapTag: string;
 };
 
+export const WOW_FOREVER_PROGRESSION_STATUS =
+  'WoW: Forever is currently in Phase 1 (Barrow Deeps, Hyjal Summit, Onyxia\'s Lair). Unreleased later-phase hubs — including Zul\'Gurub / Yojamba Isle (Zandalar Tribe), Ahn\'Qiraj War Effort / Silithus Field Duty, and Naxxramas / Scourge Invasion — are PHASE-LOCKED and their NPCs are NOT spawned yet.';
+
+export function classifyNpcAvailability(opts: {
+  id?: number;
+  name: string;
+  title?: string;
+  uimapId?: number;
+  x?: number;
+  y?: number;
+}): { availability: NpcAvailabilityStatus; warning?: string } {
+  const n = (opts.name || '').trim().toLowerCase();
+  const t = (opts.title || '').trim().toLowerCase();
+  const combined = `${n} ${t}`;
+
+  // 1. Zul'Gurub / Yojamba Isle / Zandalar Tribe (not yet released in WoW: Forever Phase 1)
+  const onYojambaIsle =
+    opts.uimapId === 1434 &&
+    typeof opts.x === 'number' &&
+    typeof opts.y === 'number' &&
+    opts.x >= 11 &&
+    opts.x <= 19.5 &&
+    opts.y >= 11 &&
+    opts.y <= 21;
+  if (
+    onYojambaIsle ||
+    /\b(zandalar|zandalarian|yojamba|rin'wosho|molthor|exzhal|vinchaxa|maywiki|jin'rokh|al'tabim|falthir|servant of the hand|zalgo the explorer|gurubashi bloodchanger|mai'zin)\b/i.test(
+      combined
+    )
+  ) {
+    return {
+      availability: 'phase_locked',
+      warning:
+        'Phase-locked (Zul\'Gurub / Yojamba Isle / Zandalar Tribe is NOT currently spawned in WoW: Forever Phase 1). Do NOT send the player here!',
+    };
+  }
+
+  // 2. Ahn'Qiraj War Effort / Brood of Nozdormu / Phase 5 Silithus Field Duty
+  if (
+    /\b(war effort|brood of nozdormu|ahn'qiraj|qiraji|commendation officer|commander mar'alith|field duty|windcaller proudhorn|windcaller yessendra|warden haro|krug skullsplit|sergeant major germaine)\b/i.test(
+      combined
+    )
+  ) {
+    return {
+      availability: 'phase_locked',
+      warning:
+        'Phase-locked (Ahn\'Qiraj / War Effort content is NOT currently active in WoW: Forever Phase 1). Do NOT send the player here!',
+    };
+  }
+
+  // 3. Naxxramas / Scourge Invasion / Brotherhood of the Light (Phase 6)
+  if (
+    /\b(brotherhood of the light|scourge invasion|argent recruiter|master craftsman omarion|commander eligor dawnbringer|naxxramas|archmage angela dosantos)\b/i.test(
+      combined
+    )
+  ) {
+    return {
+      availability: 'phase_locked',
+      warning:
+        'Phase-locked (Naxxramas / Scourge Invasion content is NOT currently active in WoW: Forever Phase 1). Do NOT send the player here!',
+    };
+  }
+
+  // 4. Darkmoon Faire (monthly periodic event, rotating Elwynn Forest / Mulgore)
+  if (
+    /\b(darkmoon|silas darkmoon|sayge|gelvas grimegate|rinling|kerri hicks|stamp thunderhorn|lhara|selina dourman|yebb neblegear|chronos|burth|flikk)\b/i.test(
+      combined
+    )
+  ) {
+    return {
+      availability: 'event_only',
+      warning:
+        'Periodic event NPC (Darkmoon Faire is only active during Faire week and rotates between Elwynn Forest and Mulgore). Verify if the Faire is currently in town before traveling!',
+    };
+  }
+
+  // 5. Seasonal Holidays & Weekly Events (Hallow's End, Winter Veil, Lunar Festival, STV Fishing Contest, etc.)
+  if (
+    /\b(hallow's end|winter veil|greatfather winter|smokywood pastures|lunar festival|midsummer|brewfest|noblegarden|love is in the air|children's week|harvest festival|fishing promoter|fishing extravaganza|riggle bassbait|jang)\b/i.test(
+      combined
+    ) ||
+    /^elder\s+[a-z]/i.test(opts.name.trim())
+  ) {
+    return {
+      availability: 'event_only',
+      warning:
+        'Seasonal or weekly event NPC — ONLY spawned while that holiday or weekly event is active! Do not assume this NPC is currently present.',
+    };
+  }
+
+  return { availability: 'always' };
+}
+
+type RawAtlasNpcsBundle = {
+  names: [string, string, number, number, number, number][];
+  points: Record<string, number[]>;
+};
+
 let memNpcIndex: { fetchedAt: number; entries: { id: number; raw: RawNpcEntry }[] } | null = null;
+let memAtlasServices: { fetchedAt: number; data: RawAtlasNpcsBundle } | null = null;
+
+async function loadAtlasServices(): Promise<RawAtlasNpcsBundle | null> {
+  if (memAtlasServices && Date.now() - memAtlasServices.fetchedAt < TRAVEL_CACHE_TTL_MS) {
+    return memAtlasServices.data;
+  }
+  try {
+    const res = await fetch('https://foreverwowmap.com/data/npcs.js', {
+      headers: { Accept: 'application/javascript, text/plain, */*' },
+    });
+    if (!res.ok) return null;
+    const txt = await res.text();
+    const parsed = stripWindowAssign(txt, 'ATLAS_NPCS') as RawAtlasNpcsBundle;
+    if (parsed && Array.isArray(parsed.names) && parsed.points) {
+      memAtlasServices = { fetchedAt: Date.now(), data: parsed };
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+const SERVICE_QUERY_ALIASES: { category: string; patterns: RegExp }[] = [
+  { category: 'repair', patterns: /\b(repair|repairs|fix gear|durability|armor repair|blacksmith repair)\b/i },
+  { category: 'mail', patterns: /\b(mail|mailbox|mailboxes|postbox)\b/i },
+  { category: 'inn', patterns: /\b(inn|innkeeper|hearth|hearthstone|bind)\b/i },
+  { category: 'bank', patterns: /\b(bank|banker|vault)\b/i },
+  { category: 'auction', patterns: /\b(auction|auctioneer|ah)\b/i },
+  { category: 'stable', patterns: /\b(stable|stable master)\b/i },
+  { category: 'reagent', patterns: /\b(reagent|reagents)\b/i },
+  { category: 'poison', patterns: /\b(poison|poisons)\b/i },
+  { category: 'food', patterns: /\b(food|drink|water|bread|drinks)\b/i },
+  { category: 'vendor', patterns: /\b(vendor|vendors|merchant|sell|sell junk|sell trash|supplies|trader|shop)\b/i },
+  { category: 'classtrainer', patterns: /\b(class trainer|druid trainer|warrior trainer|mage trainer|priest trainer|rogue trainer|hunter trainer|warlock trainer|paladin trainer|shaman trainer)\b/i },
+  { category: 'proftrainer', patterns: /\b(profession trainer|alchemy trainer|blacksmithing trainer|enchanting trainer|engineering trainer|herbalism trainer|leatherworking trainer|mining trainer|skinning trainer|tailoring trainer|cooking trainer|fishing trainer|first aid trainer)\b/i },
+];
+
+function detectServiceCategories(query: string): string[] {
+  const q = query.trim();
+  const matched: string[] = [];
+  for (const entry of SERVICE_QUERY_ALIASES) {
+    if (entry.patterns.test(q)) {
+      matched.push(entry.category);
+    }
+  }
+  return matched;
+}
 
 function mapNpcFaction(code: number | string | undefined): 'Alliance' | 'Horde' | 'Neutral' {
   if (code === 1 || String(code).toLowerCase() === 'alliance') return 'Alliance';
@@ -412,9 +561,15 @@ export async function searchForeverNpcs(opts: {
   limit?: number;
 }): Promise<{
   query: string;
+  matchedServiceCategories?: string[];
   results: VerifiedForeverNpc[];
+  skippedPhaseOrEventNpcs?: { name: string; zone: string; reason: string }[];
 }> {
-  const [bundle, npcEntries] = await Promise.all([loadAtlasBundle(), loadNpcIndex()]);
+  const [bundle, npcEntries, services] = await Promise.all([
+    loadAtlasBundle(),
+    loadNpcIndex(),
+    loadAtlasServices(),
+  ]);
   const mapById = new Map<number, AtlasMapRow>(bundle.maps.map((m) => [m.uiMapID, m]));
 
   // Optional zone filter
@@ -458,7 +613,147 @@ export async function searchForeverNpcs(opts: {
   const primaryQuery = normText(opts.query);
   const primaryWords = primaryQuery.split(' ').filter((w) => w.length >= 2);
   const playerFaction = (opts.faction || '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(12, opts.limit || 8));
 
+  // Path 1: Service-category query (repair, mailbox, inn, bank, auction, vendor, trainer, etc.)
+  // Uses ATLAS_NPCS curated town services, sorts by real distance, and EXCLUDES phase/event-locked NPCs!
+  const serviceCats = detectServiceCategories(opts.query);
+  const isSpecificTrainerFilter =
+    (serviceCats.includes('classtrainer') || serviceCats.includes('proftrainer')) &&
+    primaryWords.some(
+      (w) =>
+        !['class', 'profession', 'trainer', 'nearest', 'closest', 'find'].includes(w)
+    );
+  const specificFilterWords = primaryWords.filter(
+    (w) =>
+      ![
+        'nearest', 'closest', 'find', 'repair', 'repairs', 'vendor', 'vendors', 'merchant',
+        'trader', 'mail', 'mailbox', 'inn', 'innkeeper', 'bank', 'banker', 'auction',
+        'auctioneer', 'ah', 'stable', 'master', 'reagent', 'reagents', 'poison', 'poisons',
+        'food', 'drink', 'water', 'class', 'profession', 'trainer', 'supplies', 'shop',
+        'sell', 'junk', 'trash', 'gear', 'fix', 'durability', 'npc',
+      ].includes(w)
+  );
+
+  // Only treat as pure service-category lookup when query isn't naming a specific person (e.g. "Rin'wosho the Trader")
+  const isPureServiceQuery =
+    serviceCats.length > 0 &&
+    services !== null &&
+    (specificFilterWords.length === 0 || isSpecificTrainerFilter);
+
+  const skippedPhaseOrEventNpcs: { name: string; zone: string; reason: string }[] = [];
+
+  if (isPureServiceQuery && services) {
+    const seen = new Set<string>();
+    const serviceHits: VerifiedForeverNpc[] = [];
+
+    for (const cat of serviceCats) {
+      const arr = services.points[cat];
+      if (!Array.isArray(arr)) continue;
+      for (let i = 0; i + 4 < arr.length; i += 5) {
+        const ui = Number(arr[i]);
+        const sx = Math.round(Number(arr[i + 1]) * 10) / 10;
+        const sy = Math.round(Number(arr[i + 2]) * 10) / 10;
+        const nameIdx = Number(arr[i + 3]);
+        const facCode = Number(arr[i + 4]);
+
+        if (!mapById.has(ui)) continue;
+        if (filterMapId && ui !== filterMapId) continue;
+
+        const npcFaction = mapNpcFaction(facCode);
+        if (playerFaction && playerFaction !== 'both') {
+          if (npcFaction !== 'Neutral' && npcFaction.toLowerCase() !== playerFaction) continue;
+          // Mailboxes are stored as Neutral (f=3) in client data even inside hostile faction camps (e.g. Grom'gol).
+          // Exclude any neutral mailbox located inside an opposite-faction flight master hub.
+          if (cat === 'mail' && npcFaction === 'Neutral') {
+            const nearEnemyHub = bundle.taxi.some(
+              (t) =>
+                t.zone === ui &&
+                t.faction !== 'neutral' &&
+                t.faction.toLowerCase() !== playerFaction &&
+                Math.hypot(t.zx - sx, t.zy - sy) < 4.5
+            );
+            const nearFriendlyHub = bundle.taxi.some(
+              (t) =>
+                t.zone === ui &&
+                (t.faction === 'neutral' || t.faction.toLowerCase() === playerFaction) &&
+                Math.hypot(t.zx - sx, t.zy - sy) < 4.5
+            );
+            if (nearEnemyHub && !nearFriendlyHub) continue;
+          }
+        }
+
+        const nmRow = services.names[nameIdx];
+        const name = cat === 'mail' ? 'Mailbox' : String(nmRow?.[0] || 'Service NPC').trim();
+        const title = cat === 'mail' ? 'Mailbox' : String(nmRow?.[1] || '').trim();
+        const npcId = Number(nmRow?.[5] || 0);
+
+        if (isSpecificTrainerFilter && specificFilterWords.length > 0) {
+          const combined = normText(`${name} ${title}`);
+          if (!specificFilterWords.every((w) => combined.includes(w))) continue;
+        }
+
+        const zoneName = mapById.get(ui)?.name || `Zone ${ui}`;
+        const yards = estimateYards(ui, sx, sy);
+
+        const avail = classifyNpcAvailability({ id: npcId, name, title, uimapId: ui, x: sx, y: sy });
+        if (avail.availability !== 'always') {
+          if (skippedPhaseOrEventNpcs.length < 5) {
+            skippedPhaseOrEventNpcs.push({
+              name: title ? `${name} <${title}>` : name,
+              zone: `${zoneName} (${sx}, ${sy})`,
+              reason: avail.warning || avail.availability,
+            });
+          }
+          continue;
+        }
+
+        const dedupeKey = `${cat}:${npcId || name}:${ui}:${Math.round(sx)}:${Math.round(sy)}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        const label =
+          cat === 'mail'
+            ? 'Mailbox'
+            : title
+              ? `${name} (${title})`
+              : `${name} (${cat})`;
+
+        serviceHits.push({
+          id: npcId,
+          name,
+          title,
+          serviceCategory: cat,
+          faction: npcFaction,
+          zone: zoneName,
+          uimapId: ui,
+          x: sx,
+          y: sy,
+          ...(yards !== undefined ? { yards } : {}),
+          isForeverNew: npcId >= 245000,
+          availability: 'always',
+          mapTag: `[[map:${ui}|${sx}|${sy}|${zoneName}|${label}]]`,
+        });
+      }
+    }
+
+    if (serviceHits.length > 0) {
+      serviceHits.sort((a, b) => {
+        if (a.yards !== undefined && b.yards !== undefined) return a.yards - b.yards;
+        if (a.yards !== undefined) return -1;
+        if (b.yards !== undefined) return 1;
+        return a.zone.localeCompare(b.zone) || a.name.localeCompare(b.name);
+      });
+      return {
+        query: opts.query,
+        matchedServiceCategories: serviceCats,
+        results: serviceHits.slice(0, limit),
+        ...(skippedPhaseOrEventNpcs.length > 0 ? { skippedPhaseOrEventNpcs } : {}),
+      };
+    }
+  }
+
+  // Path 2: General NPC name / title search across all 15,500+ WoW: Forever NPCs
   type ScoredNpc = VerifiedForeverNpc & { score: number };
   const matches: ScoredNpc[] = [];
 
@@ -476,10 +771,16 @@ export async function searchForeverNpcs(opts: {
     const combined = `${normName} ${normTitle}`.trim();
 
     let score = 0;
-    if (normName === primaryQuery) score += 120;
-    else if (normName.includes(primaryQuery) && primaryQuery.length >= 3) score += 85;
-    else if (normTitle && normTitle === primaryQuery) score += 80;
-    else if (expandedQueries.some((eq) => eq.length >= 3 && (normName.includes(eq) || normTitle.includes(eq)))) {
+    let isExactNameMatch = false;
+    if (normName === primaryQuery) {
+      score += 120;
+      isExactNameMatch = true;
+    } else if (normName.includes(primaryQuery) && primaryQuery.length >= 3) {
+      score += 85;
+      isExactNameMatch = primaryQuery.length >= 5;
+    } else if (normTitle && normTitle === primaryQuery) {
+      score += 80;
+    } else if (expandedQueries.some((eq) => eq.length >= 3 && (normName.includes(eq) || normTitle.includes(eq)))) {
       score += 65;
     } else if (primaryWords.length >= 2 && primaryWords.every((w) => combined.includes(w))) {
       score += 55;
@@ -507,6 +808,31 @@ export async function searchForeverNpcs(opts: {
     const zoneName = mapById.get(best.ui)?.name || `Zone ${best.ui}`;
     const label = title ? `${name} (${title})` : name;
 
+    const avail = classifyNpcAvailability({
+      id,
+      name,
+      title,
+      uimapId: best.ui,
+      x: best.x,
+      y: best.y,
+    });
+
+    // If user didn't explicitly name this phase-locked/event NPC, skip it and log why
+    if (avail.availability !== 'always' && !isExactNameMatch) {
+      if (skippedPhaseOrEventNpcs.length < 5) {
+        skippedPhaseOrEventNpcs.push({
+          name: title ? `${name} <${title}>` : name,
+          zone: `${zoneName} (${best.x}, ${best.y})`,
+          reason: avail.warning || avail.availability,
+        });
+      }
+      continue;
+    }
+
+    // Demote phase-locked/event NPCs below always-available NPCs even on name searches
+    if (avail.availability === 'phase_locked') score -= 40;
+    else if (avail.availability === 'event_only') score -= 25;
+
     matches.push({
       id,
       name,
@@ -518,7 +844,12 @@ export async function searchForeverNpcs(opts: {
       y: best.y,
       ...(best.yards !== undefined ? { yards: best.yards } : {}),
       isForeverNew: id >= 245000,
-      mapTag: `[[map:${best.ui}|${best.x}|${best.y}|${zoneName}|${label}]]`,
+      availability: avail.availability,
+      ...(avail.warning ? { availabilityWarning: avail.warning } : {}),
+      mapTag:
+        avail.availability === 'phase_locked'
+          ? `${name} (${zoneName} — PHASE-LOCKED, NOT CURRENTLY SPAWNED)`
+          : `[[map:${best.ui}|${best.x}|${best.y}|${zoneName}|${label}]]`,
       score,
     });
   }
@@ -528,9 +859,12 @@ export async function searchForeverNpcs(opts: {
     return (a.yards ?? 999999) - (b.yards ?? 999999);
   });
 
-  const limit = Math.max(1, Math.min(12, opts.limit || 8));
   const results: VerifiedForeverNpc[] = matches.slice(0, limit).map(({ score: _s, ...rest }) => rest);
-  return { query: opts.query, results };
+  return {
+    query: opts.query,
+    results,
+    ...(skippedPhaseOrEventNpcs.length > 0 ? { skippedPhaseOrEventNpcs } : {}),
+  };
 }
 
 const NPC_LIKE_LABEL_RE =
@@ -659,6 +993,20 @@ export async function verifyForeverPin(opts: {
   }
 
   if (bestNpc) {
+    const avail = classifyNpcAvailability({
+      id: bestNpc.id,
+      name: bestNpc.name,
+      title: bestNpc.title,
+      uimapId: bestNpc.ui,
+      x: bestNpc.x,
+      y: bestNpc.y,
+    });
+    if (avail.availability === 'phase_locked') {
+      return {
+        verified: false,
+        reason: `"${bestNpc.name}" is PHASE-LOCKED and NOT currently spawned in WoW: Forever (${avail.warning}). Do NOT pin or send the player to this NPC!`,
+      };
+    }
     const zName = mapById.get(bestNpc.ui)?.name || opts.zone;
     return {
       verified: true,

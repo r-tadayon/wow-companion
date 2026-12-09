@@ -11,6 +11,7 @@ import {
   findNearestFlightPaths,
   searchForeverNpcs,
   verifyForeverPin,
+  WOW_FOREVER_PROGRESSION_STATUS,
 } from './travel';
 import {
   AuctionCardData,
@@ -100,14 +101,14 @@ export const GEMINI_TOOLS = [
       {
         name: 'find_forever_npc',
         description:
-          'Search the LIVE official WoW: Forever NPC database (15,500+ verified NPCs with exact zone and (x, y) spawn coordinates, sorted by proximity when player location is set). ALWAYS call this BEFORE naming or giving coordinates for ANY NPC, vendor, Supply Officer, Inventory Intake, Waylaid Crate turn-in, trainer, quartermaster, auctioneer, innkeeper, or quest giver! Never guess NPC names or coordinates from memory.',
+          'Search the LIVE official WoW: Forever NPC & Town Services database (15,500+ NPCs plus curated repair, mailbox, innkeeper, banker, auctioneer, vendor, reagent, stable, and trainer locations sorted by distance from player). Automatically filters out phase-locked (e.g. unreleased ZG/Yojamba Isle, AQ, Naxx) and event-only NPCs for service lookups, and flags availabilityWarning on explicit NPC name searches. ALWAYS call this BEFORE naming or sending a player to ANY NPC or service!',
         parameters: {
           type: 'OBJECT',
           properties: {
             query: {
               type: 'STRING',
               description:
-                'NPC name, title, or role (e.g., "Waylaid Crate", "Supply Officer", "Inventory Intake", "Marcy Baker", "Leatherworking Trainer", "Auctioneer", "Cooking Supplies").',
+                'Service type (e.g., "repair", "mailbox", "innkeeper", "vendor", "banker", "auctioneer", "leatherworking trainer", "druid trainer") OR NPC name/role (e.g., "Waylaid Crate", "Marcy Baker").',
             },
             zoneName: {
               type: 'STRING',
@@ -640,18 +641,20 @@ export async function executeToolCall(
         limit: 8,
       });
 
-      const top = npcData.results[0];
-      const mapCard: MapCardData | undefined = top
+      const topActive = npcData.results.find((n) => n.availability === 'always');
+      const mapCard: MapCardData | undefined = topActive
         ? {
-            zone: top.zone,
-            uimapId: top.uimapId,
-            x: top.x,
-            y: top.y,
-            label: top.title ? `${top.name} (${top.title})` : top.name,
+            zone: topActive.zone,
+            uimapId: topActive.uimapId,
+            x: topActive.x,
+            y: topActive.y,
+            label: topActive.title ? `${topActive.name} (${topActive.title})` : topActive.name,
             pinType: 'npc',
-            url: buildForeverMapUrl(top.uimapId, top.x, top.y, top.name, faction),
+            url: buildForeverMapUrl(topActive.uimapId, topActive.x, topActive.y, topActive.name, faction),
           }
         : undefined;
+
+      const hasPhaseLockedMatch = npcData.results.some((n) => n.availability === 'phase_locked');
 
       return {
         mapCard,
@@ -659,11 +662,19 @@ export async function executeToolCall(
           found: npcData.results.length > 0,
           query: npcData.query,
           faction,
+          progressionStatus: WOW_FOREVER_PROGRESSION_STATUS,
+          ...(npcData.matchedServiceCategories
+            ? { matchedServiceCategories: npcData.matchedServiceCategories }
+            : {}),
           verifiedNpcs: npcData.results,
-          instruction:
-            npcData.results.length > 0
-              ? 'ONLY cite NPC names, zones, and coordinates from verifiedNpcs above! Copy their exact mapTag [[map:...]] verbatim. NEVER invent other NPC names, capital city turn-ins, or unverified coordinates.'
-              : 'No matching NPC was found in the live WoW: Forever 15,500-NPC database. Try a broader search with find_forever_npc or honestly tell the player you could not verify that NPC/location — NEVER guess coordinates!',
+          ...(npcData.skippedPhaseOrEventNpcs
+            ? { skippedPhaseOrEventNpcs: npcData.skippedPhaseOrEventNpcs }
+            : {}),
+          instruction: hasPhaseLockedMatch
+            ? 'WARNING: A matched NPC has availability="phase_locked" (NOT currently spawned in WoW: Forever!). Explicitly tell the player this NPC is phase-locked and NOT currently there — do NOT send the player to those coordinates! Recommend an active alternative instead.'
+            : npcData.results.length > 0
+              ? 'ONLY cite NPCs with availability="always" (or clearly warn if event_only) from verifiedNpcs above, copying their exact mapTag [[map:...]] verbatim. NEVER send the player to any NPC in skippedPhaseOrEventNpcs or invent unverified coordinates.'
+              : 'No active matching NPC was found in live WoW: Forever data. Try a broader search with find_forever_npc or honestly tell the player you could not verify an active spawn — NEVER guess coordinates!',
         },
       };
     } catch (err: any) {
@@ -1269,15 +1280,20 @@ Assume EVERY question the user asks is specifically about official **WoW: Foreve
 
 Current Character Memory: ${JSON.stringify(memory)}
 Current Player Location: ${locSummary}
+WoW: Forever Current Progression Phase: ${WOW_FOREVER_PROGRESSION_STATUS}
 Live WoW: Forever Armory Snapshot:
 ${armorySnapshot}
 
 CORE RULES:
 1. Tailor all advice to the user's character in Character Memory, Current Player Location, and Live WoW: Forever Armory Snapshot (faction, race, class, spec, level, ruleset, equipped gear, stats, talents, professions, and reputations). If the user mentions a level-up ("ding"), a new zone they moved to, or shares new character details, call update_character_memory immediately.
-   - **MANDATORY LIVE LOOKUP MATRIX (ZERO HALLUCINATIONS — WOW: FOREVER DIFFERS FROM BOTH 2005 CLASSIC AND 2024 SOD!):**
-     Travel takes a long time in WoW: Forever, and many NPCs, quests, items, dungeons, and talents have changed from Vanilla Classic and Season of Discovery. NEVER guess from memory — ALWAYS call the matching live verification tool FIRST:
+   - **MANDATORY LIVE LOOKUP MATRIX & SPAWN-CONDITION VERIFICATION (ZERO WASTED TRAVEL):**
+     Travel takes a long time in WoW: Forever, and many NPCs, quests, items, dungeons, and talents have changed from Vanilla Classic and Season of Discovery — AND static databases also contain phase-locked, periodic-event, holiday, or quest-phased NPCs that may NOT be spawned right now!
+     - **ALWAYS check spawn conditions BEFORE sending a player anywhere:**
+       - NEVER recommend or confirm a **phase-locked** NPC (Zul'Gurub / Yojamba Isle / Zandalar Tribe, Ahn'Qiraj War Effort / Silithus Field Duty, Naxxramas / Scourge Invasion) as currently present in Phase 1!
+       - ALWAYS warn if an NPC is **event-only** (Darkmoon Faire, holiday events, weekly STV Fishing Contest), patrolling, or quest-gated.
+       - **ZERO DOUBLING DOWN WHEN QUESTIONED:** If the player asks "are you sure they're there?" or reports "I'm at the coords and they're not there", NEVER blindly re-confirm based solely on database coordinates! Immediately evaluate phase locks, holiday/event schedules, faction hostility, quest phasing, and patrolling — believe the player, apologize briefly if wrong, and immediately use find_forever_npc to provide the next closest guaranteed always-spawned alternative.
      1. **Flight Paths / Boats / Zeppelins / Portals** -> ALWAYS call find_nearest_flight_path FIRST. Never cite TBC/WotLK FPs like Rebel Camp.
-     2. **NPCs, Vendors, Trainers, Quartermasters & Waylaid Crate Turn-Ins** -> ALWAYS call find_forever_npc FIRST. Never guess capital-city SoD Supply Officers or unverified coords.
+     2. **NPCs, Repair, Mailboxes, Innkeepers, Vendors, Trainers & Waylaid Crate Turn-Ins** -> ALWAYS call find_forever_npc FIRST (supports service queries like "repair", "mailbox", "innkeeper", "vendor" sorted by real distance, excluding phase-locked NPCs). Never guess capital-city SoD Supply Officers or unverified coords.
      3. **Dungeons, Raids, Bosses, Level Ranges & Entrances** -> ALWAYS call find_forever_dungeon (or prepare_dungeon_guide for full dungeon guides) FIRST. Includes all 9 new WoW: Forever dungeons (e.g. City of Dalaran, The Drowned City, Krol'dok Stronghold, Excavation Site: Wetlands, etc.) and updated Classic level ranges.
      4. **Quests, Items, Spells & Loot** -> ALWAYS call search_classic_db FIRST (queries live WoW: Forever DB dataEnv=16 + live NPC coords). Never invent quest givers, quest chains, or item stats.
      5. **Auction House Prices, Crates & Mats** -> ALWAYS call check_auction_price FIRST. Never invent price ranges.
