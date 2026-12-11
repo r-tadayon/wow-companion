@@ -23,7 +23,7 @@ import {
 } from './src/components';
 import { ExpandedGearModal } from './src/gearPaperDoll';
 import { LocationPickerModal, PlayerLocationSelection } from './src/locationPicker';
-import { runAgentTurn } from './src/llm';
+import { generateQuickAck, runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
 import { ExpandedTalentModal } from './src/talentTree';
@@ -81,6 +81,7 @@ function CompanionScreen() {
   const [selectedAuctionItem, setSelectedAuctionItem] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const prefsRef = useRef<AppPreferences>(DEFAULT_PREFS);
@@ -220,19 +221,52 @@ function CompanionScreen() {
   const sendMessage = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? input).trim();
     if (!prompt || loading || !apiKey) return;
-    const userMsg: ChatMessage = { id: String(Date.now()), role: 'user', text: prompt };
+    const now = Date.now();
+    const userMsg: ChatMessage = { id: String(now), role: 'user', text: prompt };
     const updatedHistory = [...messages, userMsg];
     setMessages(updatedHistory);
     setInput('');
     setLoading(true);
+    setLoadingStatus('Looking up live WoW: Forever data...');
+
+    let turnFinished = false;
+    const ackId = `${now}_ack`;
+
+    // Fire a fast parallel acknowledgement so the player immediately gets a natural,
+    // question-aware response setting expectations while live lookups run.
+    generateQuickAck(apiKey, prompt, {
+      region: profileRef.current?.region || prefsRef.current.memory.region,
+      ruleset: profileRef.current?.ruleset || prefsRef.current.memory.ruleset,
+      faction: profileRef.current?.faction || prefsRef.current.memory.faction,
+      currentZone: prefsRef.current.memory.currentZone,
+    })
+      .then((ackText) => {
+        if (turnFinished || !ackText) return;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === ackId)) return prev;
+          return [
+            ...prev,
+            {
+              id: ackId,
+              role: 'assistant',
+              text: ackText,
+              isAck: true,
+            },
+          ];
+        });
+      })
+      .catch(() => {});
+
     try {
       const result = await runAgentTurn(
         apiKey,
         prefsRef.current,
         updatedHistory,
         updatePrefs,
-        profileRef.current
+        profileRef.current,
+        (status) => setLoadingStatus(status)
       );
+      turnFinished = true;
       setMessages((prev) => [
         ...prev,
         {
@@ -255,12 +289,15 @@ function CompanionScreen() {
         syncArmoryProfile(prefsRef.current, { silent: true });
       }
     } catch (err: any) {
+      turnFinished = true;
       setMessages((prev) => [
         ...prev,
         { id: String(Date.now() + 1), role: 'assistant', text: `Network error: ${err.message}` },
       ]);
     } finally {
+      turnFinished = true;
       setLoading(false);
+      setLoadingStatus('');
     }
   };
 
@@ -456,7 +493,17 @@ function CompanionScreen() {
           )}
 
           {messages.map((m) => (
-            <View key={m.id} style={[styles.bubble, m.role === 'user' ? styles.userBubble : styles.botBubble]}>
+            <View
+              key={m.id}
+              style={[
+                styles.bubble,
+                m.role === 'user'
+                  ? styles.userBubble
+                  : m.isAck
+                    ? styles.ackBubble
+                    : styles.botBubble,
+              ]}
+            >
               <MarkdownText
                 text={m.text}
                 faction={prefs.memory.faction}
@@ -475,7 +522,14 @@ function CompanionScreen() {
             </View>
           ))}
 
-          {loading && <ActivityIndicator color="#f5b041" style={{ marginVertical: 14 }} />}
+          {loading && (
+            <View style={styles.progressPill}>
+              <ActivityIndicator color="#f5b041" size="small" />
+              <Text style={styles.progressPillText} numberOfLines={1}>
+                {loadingStatus || 'Looking up live WoW: Forever data...'}
+              </Text>
+            </View>
+          )}
         </ScrollView>
         <View style={styles.controlBar}>
           <TouchableOpacity style={styles.modelBtn} onPress={() => setModelPickerOpen(true)}>

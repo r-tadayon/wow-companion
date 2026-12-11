@@ -222,6 +222,7 @@ export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  isAck?: boolean;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;
   gearCard?: GearLoadoutCardData;

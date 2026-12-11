@@ -99,12 +99,144 @@ async function postGeminiWithRetry(
   return { status: lastStatus, data: lastData };
 }
 
+function buildFallbackAck(userPrompt: string): string {
+  const q = userPrompt.toLowerCase();
+  if (/\b(ah|auction|price|writ|crate|gold|flip|margin|profit|buy|sell|cheap)\b/.test(q)) {
+    return 'On it — let me scan the live WoW: Forever Auction House and crunch the numbers for you. One sec!';
+  }
+  if (/\b(flight|fp|nearest|closest|repair|mailbox|mail|inn|vendor|npc|trainer|where)\b/.test(q)) {
+    return 'Sure thing — let me check the verified WoW: Forever map and active NPC spawns for you. Hang tight a sec!';
+  }
+  if (/\b(talent|spec|build|pvp|feral|resto|balance|respec|point)\b/.test(q)) {
+    return 'Got it — let me review your WoW: Forever talent tree and put together a legal build for you. One sec!';
+  }
+  if (/\b(dungeon|raid|boss|guide|sm|vc|zf|brd|gnomer|dalaran|drowned|quest)\b/.test(q)) {
+    return 'Sure — let me pull the live WoW: Forever dungeon and quest data for you. Give me a moment!';
+  }
+  if (/\b(bis|gear|upgrade|loot|drop|weapon|armor)\b/.test(q)) {
+    return 'On it — let me cross-check your gear against the live WoW: Forever item database. One sec!';
+  }
+  return 'Got it — let me look up the live WoW: Forever data on that so I give you an accurate answer. One sec!';
+}
+
+export async function generateQuickAck(
+  apiKey: string,
+  userPrompt: string,
+  context?: { region?: string; ruleset?: string; faction?: string; currentZone?: string }
+): Promise<string> {
+  const cleaned = userPrompt.trim();
+  if (!cleaned) return buildFallbackAck('');
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 2400) : null;
+
+  try {
+    const houseHint = [context?.region, context?.ruleset, context?.faction].filter(Boolean).join(' ');
+    const endpoint =
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text:
+                  `You are a friendly World of Warcraft: Forever companion. The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
+                  (houseHint ? `(Player realm/faction: ${houseHint}${context?.currentZone ? `, in ${context.currentZone}` : ''})\n` : '') +
+                  'Write ONE short, warm, conversational sentence (10-22 words) that naturally acknowledges their specific question/topic and lets them know you are looking up live WoW: Forever data and will be right back. Example style: "The best fishing drops? Sure, let me look that up for you — one sec!" Do NOT answer the question, do NOT use bullet points, markdown, or entity tags.',
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          thinkingConfig: { thinkingLevel: 'minimal' },
+          maxOutputTokens: 60,
+          temperature: 0.5,
+        },
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    if (!res.ok) return buildFallbackAck(cleaned);
+    const data = await res.json().catch(() => null);
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts
+      .filter((p: any) => p.text && !p.thought)
+      .map((p: any) => p.text)
+      .join('')
+      .replace(/^["']|["']$/g, '')
+      .trim();
+
+    if (text && text.length >= 12 && text.length <= 220) {
+      return text;
+    }
+    return buildFallbackAck(cleaned);
+  } catch {
+    return buildFallbackAck(cleaned);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function describeToolProgress(
+  toolName: string,
+  args: Record<string, any>,
+  memory: AppPreferences['memory'],
+  profile?: CharacterProfile | null
+): string {
+  const house = [
+    profile?.region || memory.region || 'US',
+    profile?.ruleset || memory.ruleset || 'PvP',
+    profile?.faction || memory.faction || 'Alliance',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  switch (toolName) {
+    case 'check_auction_price':
+      return args?.itemName
+        ? `Checking ${house} AH for ${String(args.itemName).slice(0, 32)}...`
+        : `Scanning ${house} Auction House...`;
+    case 'calculate_ah_bundles':
+      return `Crunching AH bundle totals & profit margins...`;
+    case 'batch_lookup_item_details':
+      return `Verifying WoW: Forever item & recipe details...`;
+    case 'find_forever_npc':
+      return args?.query
+        ? `Finding active WoW: Forever NPCs for "${String(args.query).slice(0, 28)}"...`
+        : `Searching live WoW: Forever NPCs & services...`;
+    case 'find_nearest_flight_path':
+      return `Calculating nearest verified flight paths...`;
+    case 'find_forever_dungeon':
+    case 'prepare_dungeon_guide':
+      return args?.dungeonName || args?.query
+        ? `Pulling live WoW: Forever data for ${String(args.dungeonName || args.query).slice(0, 28)}...`
+        : `Checking WoW: Forever dungeon database...`;
+    case 'search_classic_db':
+      return args?.query
+        ? `Searching live WoW: Forever DB for "${String(args.query).slice(0, 28)}"...`
+        : `Searching live WoW: Forever database...`;
+    case 'show_talent_build':
+    case 'get_class_talents':
+      return `Validating WoW: Forever talent tree & point budget...`;
+    case 'show_gear_loadout':
+      return `Verifying gear upgrades in WoW: Forever DB...`;
+    case 'show_map_pin':
+      return `Verifying map coordinates...`;
+    default:
+      return `Looking up live WoW: Forever data...`;
+  }
+}
+
 export async function runAgentTurn(
   apiKey: string,
   prefs: AppPreferences,
   history: ChatMessage[],
   onMemoryUpdated: (nextPrefs: AppPreferences) => Promise<void>,
-  characterProfile?: CharacterProfile | null
+  characterProfile?: CharacterProfile | null,
+  onProgress?: (status: string) => void
 ): Promise<{
   reply: string;
   mapCard?: MapCardData;
@@ -121,13 +253,19 @@ export async function runAgentTurn(
   let finalReply = '';
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${activePrefs.modelId}:generateContent`;
-  const contents: any[] = history.map((m) => ({
-    role: m.role === 'user' ? 'user' : 'model',
-    parts: [{ text: m.text }],
-  }));
+  // Exclude lightweight acknowledgement bubbles from LLM conversation history
+  const contents: any[] = history
+    .filter((m) => !m.isAck)
+    .map((m) => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: m.text }],
+    }));
   const MAX_TOOL_STEPS = 10;
   let hadApiError = false;
   for (let step = 0; step < MAX_TOOL_STEPS; step++) {
+    if (step === 0) {
+      onProgress?.('Checking live WoW: Forever sources...');
+    }
     const { status, data } = await postGeminiWithRetry(endpoint, apiKey, {
       systemInstruction: {
         parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
@@ -159,6 +297,7 @@ export async function runAgentTurn(
     const fnResponseParts: any[] = [];
     for (const fnPart of fnCalls) {
       const { name, args } = fnPart.functionCall;
+      onProgress?.(describeToolProgress(name, args || {}, activePrefs.memory, characterProfile));
       const result = await executeToolCall(
         name,
         args || {},
@@ -188,10 +327,12 @@ export async function runAgentTurn(
       fnResponseParts.push({ functionResponse: { name, response: result.toolOutput } });
     }
     contents.push({ role: 'user', parts: fnResponseParts });
+    onProgress?.('Analyzing verified data...');
   }
 
   // If the model exhausted tool steps without emitting a final text answer, force one final synthesis call without tools
   if (!finalReply && !hadApiError) {
+    onProgress?.('Putting together your answer...');
     contents.push({
       role: 'user',
       parts: [
