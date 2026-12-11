@@ -227,18 +227,16 @@ function CompanionScreen() {
     setMessages(updatedHistory);
     setInput('');
     setLoading(true);
-    setLoadingStatus('Looking up live WoW: Forever data...');
+    setLoadingStatus('Thinking it through...');
 
     let turnFinished = false;
     const ackId = `${now}_ack`;
 
     // Fire a fast parallel acknowledgement so the player immediately gets a natural,
-    // question-aware response setting expectations while live lookups run.
+    // question-aware response setting expectations while lookups run.
     generateQuickAck(apiKey, prompt, {
-      region: profileRef.current?.region || prefsRef.current.memory.region,
-      ruleset: profileRef.current?.ruleset || prefsRef.current.memory.ruleset,
-      faction: profileRef.current?.faction || prefsRef.current.memory.faction,
-      currentZone: prefsRef.current.memory.currentZone,
+      spec: profileRef.current?.spec || prefsRef.current.memory.spec,
+      charClass: profileRef.current?.charClass || prefsRef.current.memory.charClass,
     })
       .then((ackText) => {
         if (turnFinished || !ackText) return;
@@ -526,7 +524,7 @@ function CompanionScreen() {
             <View style={styles.progressPill}>
               <ActivityIndicator color="#f5b041" size="small" />
               <Text style={styles.progressPillText} numberOfLines={1}>
-                {loadingStatus || 'Looking up live WoW: Forever data...'}
+                {loadingStatus || 'Working on your answer...'}
               </Text>
             </View>
           )}

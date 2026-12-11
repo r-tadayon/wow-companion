@@ -102,27 +102,30 @@ async function postGeminiWithRetry(
 function buildFallbackAck(userPrompt: string): string {
   const q = userPrompt.toLowerCase();
   if (/\b(ah|auction|price|writ|crate|gold|flip|margin|profit|buy|sell|cheap)\b/.test(q)) {
-    return 'On it — let me scan the live WoW: Forever Auction House and crunch the numbers for you. One sec!';
+    return 'On it — let me check the Auction House and run the numbers for you. One sec!';
   }
   if (/\b(flight|fp|nearest|closest|repair|mailbox|mail|inn|vendor|npc|trainer|where)\b/.test(q)) {
-    return 'Sure thing — let me check the verified WoW: Forever map and active NPC spawns for you. Hang tight a sec!';
+    return 'Sure thing — let me check the map and double-check who is actually there for you. One sec!';
+  }
+  if (/\b(stat|stats|priority|priorities|intellect|stamina|spirit|spell power|agility|strength)\b/.test(q)) {
+    return 'Good question — give me a sec to put that stat breakdown together for your character!';
   }
   if (/\b(talent|spec|build|pvp|feral|resto|balance|respec|point)\b/.test(q)) {
-    return 'Got it — let me review your WoW: Forever talent tree and put together a legal build for you. One sec!';
+    return 'Got it — let me look over your talents and put a solid recommendation together. One sec!';
   }
   if (/\b(dungeon|raid|boss|guide|sm|vc|zf|brd|gnomer|dalaran|drowned|quest)\b/.test(q)) {
-    return 'Sure — let me pull the live WoW: Forever dungeon and quest data for you. Give me a moment!';
+    return 'Sure — let me pull up the details on that for you. Give me just a moment!';
   }
   if (/\b(bis|gear|upgrade|loot|drop|weapon|armor)\b/.test(q)) {
-    return 'On it — let me cross-check your gear against the live WoW: Forever item database. One sec!';
+    return 'On it — let me look over your gear and find the best options for you. One sec!';
   }
-  return 'Got it — let me look up the live WoW: Forever data on that so I give you an accurate answer. One sec!';
+  return 'Got it — let me look into that for you so I give you a solid answer. One sec!';
 }
 
 export async function generateQuickAck(
   apiKey: string,
   userPrompt: string,
-  context?: { region?: string; ruleset?: string; faction?: string; currentZone?: string }
+  context?: { spec?: string; charClass?: string }
 ): Promise<string> {
   const cleaned = userPrompt.trim();
   if (!cleaned) return buildFallbackAck('');
@@ -131,7 +134,7 @@ export async function generateQuickAck(
   const timer = controller ? setTimeout(() => controller.abort(), 2400) : null;
 
   try {
-    const houseHint = [context?.region, context?.ruleset, context?.faction].filter(Boolean).join(' ');
+    const roleHint = [context?.spec, context?.charClass].filter(Boolean).join(' ');
     const endpoint =
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
     const res = await fetch(endpoint, {
@@ -144,9 +147,14 @@ export async function generateQuickAck(
             parts: [
               {
                 text:
-                  `You are a friendly World of Warcraft: Forever companion. The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
-                  (houseHint ? `(Player realm/faction: ${houseHint}${context?.currentZone ? `, in ${context.currentZone}` : ''})\n` : '') +
-                  'Write ONE short, warm, conversational sentence (10-22 words) that naturally acknowledges their specific question/topic and lets them know you are looking up live WoW: Forever data and will be right back. Example style: "The best fishing drops? Sure, let me look that up for you — one sec!" Do NOT answer the question, do NOT use bullet points, markdown, or entity tags.',
+                  `You are a friendly World of Warcraft: Forever companion talking to a player${roleHint ? ` (${roleHint})` : ''}.\n` +
+                  `The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
+                  'Write ONE short, natural, conversational sentence (10-20 words) like a helpful guildmate that acknowledges ONLY what they actually asked and lets them know you need a moment to put together an accurate answer.\n' +
+                  'Good examples:\n' +
+                  '- "The best fishing drops? Sure, let me look that up for you — one sec!"\n' +
+                  '- "PvP stat priorities? Sure, give me a moment to put that breakdown together for you!"\n' +
+                  '- "Cheapest writs on the AH? On it — let me check the listings and add them up. One sec!"\n' +
+                  'STRICT RULES: NEVER mention any zone, city, or location the player did not ask about. NEVER use tech jargon like "database", "live data", "API", or "sources". Do NOT answer the question yet. No markdown, quotes, or bullet points.',
               },
             ],
           },
@@ -154,7 +162,7 @@ export async function generateQuickAck(
         generationConfig: {
           thinkingConfig: { thinkingLevel: 'minimal' },
           maxOutputTokens: 60,
-          temperature: 0.5,
+          temperature: 0.4,
         },
       }),
       ...(controller ? { signal: controller.signal } : {}),
@@ -170,7 +178,12 @@ export async function generateQuickAck(
       .replace(/^["']|["']$/g, '')
       .trim();
 
-    if (text && text.length >= 12 && text.length <= 220) {
+    if (
+      text &&
+      text.length >= 12 &&
+      text.length <= 220 &&
+      !/\b(live database|database|api|backend)\b/i.test(text)
+    ) {
       return text;
     }
     return buildFallbackAck(cleaned);
@@ -198,35 +211,35 @@ function describeToolProgress(
     case 'check_auction_price':
       return args?.itemName
         ? `Checking ${house} AH for ${String(args.itemName).slice(0, 32)}...`
-        : `Scanning ${house} Auction House...`;
+        : `Checking the ${house} Auction House...`;
     case 'calculate_ah_bundles':
-      return `Crunching AH bundle totals & profit margins...`;
+      return `Crunching AH totals & profit margins...`;
     case 'batch_lookup_item_details':
-      return `Verifying WoW: Forever item & recipe details...`;
+      return `Checking item & recipe details...`;
     case 'find_forever_npc':
       return args?.query
-        ? `Finding active WoW: Forever NPCs for "${String(args.query).slice(0, 28)}"...`
-        : `Searching live WoW: Forever NPCs & services...`;
+        ? `Looking up "${String(args.query).slice(0, 28)}" on the map...`
+        : `Checking NPCs & town services...`;
     case 'find_nearest_flight_path':
-      return `Calculating nearest verified flight paths...`;
+      return `Checking nearest flight paths...`;
     case 'find_forever_dungeon':
     case 'prepare_dungeon_guide':
       return args?.dungeonName || args?.query
-        ? `Pulling live WoW: Forever data for ${String(args.dungeonName || args.query).slice(0, 28)}...`
-        : `Checking WoW: Forever dungeon database...`;
+        ? `Looking up ${String(args.dungeonName || args.query).slice(0, 28)}...`
+        : `Checking dungeon details...`;
     case 'search_classic_db':
       return args?.query
-        ? `Searching live WoW: Forever DB for "${String(args.query).slice(0, 28)}"...`
-        : `Searching live WoW: Forever database...`;
+        ? `Looking up "${String(args.query).slice(0, 28)}"...`
+        : `Looking up quests & items...`;
     case 'show_talent_build':
     case 'get_class_talents':
-      return `Validating WoW: Forever talent tree & point budget...`;
+      return `Checking your talent tree & point budget...`;
     case 'show_gear_loadout':
-      return `Verifying gear upgrades in WoW: Forever DB...`;
+      return `Checking gear upgrades...`;
     case 'show_map_pin':
-      return `Verifying map coordinates...`;
+      return `Double-checking map coordinates...`;
     default:
-      return `Looking up live WoW: Forever data...`;
+      return `Working on your answer...`;
   }
 }
 
@@ -264,7 +277,7 @@ export async function runAgentTurn(
   let hadApiError = false;
   for (let step = 0; step < MAX_TOOL_STEPS; step++) {
     if (step === 0) {
-      onProgress?.('Checking live WoW: Forever sources...');
+      onProgress?.('Thinking it through...');
     }
     const { status, data } = await postGeminiWithRetry(endpoint, apiKey, {
       systemInstruction: {
