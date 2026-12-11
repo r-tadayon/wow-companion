@@ -32,6 +32,7 @@ export function MessageCards({
   message,
   onExpandMap,
   onExpandTalent,
+  onEditTalent,
   onExpandGear,
   onSelectEntity,
   onSelectAuction,
@@ -39,6 +40,7 @@ export function MessageCards({
   message: ChatMessage;
   onExpandMap: (map: MapCardData) => void;
   onExpandTalent?: (talent: TalentCardData) => void;
+  onEditTalent?: (talent: TalentCardData) => void;
   onExpandGear?: (gear: GearLoadoutCardData) => void;
   onSelectEntity?: (entity: EntityRef) => void;
   onSelectAuction?: (itemName: string) => void;
@@ -103,9 +105,28 @@ export function MessageCards({
               />
             </View>
           ) : null}
-          <TouchableOpacity style={styles.linkBtn} onPress={() => Linking.openURL(message.talentCard!.url)}>
-            <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
-          </TouchableOpacity>
+          <View style={styles.splitBtnRow}>
+            {onEditTalent ? (
+              <TouchableOpacity
+                style={[styles.linkBtn, styles.flex]}
+                onPress={() => onEditTalent(message.talentCard!)}
+              >
+                <Text style={[styles.linkBtnText, { color: '#f5b041' }]}>
+                  Edit in Calculator
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={[
+                styles.linkBtn,
+                styles.flex,
+                onEditTalent ? styles.leftDivider : undefined,
+              ]}
+              onPress={() => Linking.openURL(message.talentCard!.url)}
+            >
+              <Text style={styles.linkBtnText}>wowforevertalent.com ↗</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
       {message.gearCard && (

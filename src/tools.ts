@@ -1,11 +1,13 @@
 import {
   fetchClassTalentLayout,
+  fetchClassTalentLayoutWithVersion,
   formatClassTalentCatalog,
   maxTalentPointsForLevel,
   mergePlannedTalentTrees,
   summarizeProfileForPrompt,
 } from './armory';
 import { BundleInput, calculateAhBundles, queryAuctionMarket } from './auction';
+import { encodeWowForeverTalentUrl } from './talentCalc';
 import {
   findForeverDungeons,
   findNearestFlightPaths,
@@ -921,7 +923,9 @@ export async function executeToolCall(
 
     const sameClassAsProfile =
       characterProfile?.charClass?.toLowerCase() === charClass.toLowerCase();
-    let baseTrees = await fetchClassTalentLayout(charClass);
+    const layoutResult = await fetchClassTalentLayoutWithVersion(charClass);
+    let baseTrees = layoutResult.trees;
+    const talentVersion = layoutResult.version || characterProfile?.talentVersion;
     if (baseTrees.length === 0 && sameClassAsProfile && characterProfile?.talentTrees?.length) {
       baseTrees = characterProfile.talentTrees;
     }
@@ -949,6 +953,8 @@ export async function executeToolCall(
     const completelyEmptyPlan =
       mode === 'plan' && pointsAdded === 0 && remainingBudget > 0;
 
+    const encodedUrl = encodeWowForeverTalentUrl(charClass, trees, talentVersion);
+
     const talentCard: TalentCardData | undefined = completelyEmptyPlan
       ? undefined
       : {
@@ -956,8 +962,9 @@ export async function executeToolCall(
           title: String(args.title || `Lv.${targetLevel} WoW: Forever Build`),
           split: computedSplit,
           notes: String(args.notes || ''),
-          url: `https://wowforevertalent.com/${charClass.toLowerCase().replace(/[^a-z]/g, '')}`,
+          url: encodedUrl,
           mode,
+          talentVersion,
           trees,
         };
 

@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { EntityTooltipCard } from './components';
 import { getIconUrl } from './markdown';
 import { styles } from './styles';
+import { canAddTalentPoint } from './talentCalc';
 import { EntityRef, TalentCardData, TalentNode, TalentTree } from './types';
 
 const SPEC_SHORT_NAMES: Record<string, string> = {
@@ -45,7 +46,7 @@ const SPEC_SHORT_NAMES: Record<string, string> = {
   destruction: 'Destro',
 };
 
-function shortTreeName(name: string): string {
+export function shortTreeName(name: string): string {
   const key = name.trim().toLowerCase();
   if (SPEC_SHORT_NAMES[key]) return SPEC_SHORT_NAMES[key];
   const first = name.trim().split(/\s+/)[0] || name;
@@ -248,20 +249,40 @@ export function VisualTalentTree({
   trees,
   plannerMode,
   compact,
+  interactiveMode,
+  selectedTreeIdx,
+  selectedNodeKey,
+  onSelectTreeIdx,
+  onPressNode,
   onSelectTalent,
   onExpand,
 }: {
   trees: TalentTree[];
   plannerMode?: 'plan' | 'respec';
   compact?: boolean;
-  onSelectTalent: (entity: EntityRef) => void;
+  interactiveMode?: boolean;
+  selectedTreeIdx?: number;
+  selectedNodeKey?: string;
+  onSelectTreeIdx?: (idx: number) => void;
+  onPressNode?: (treeIdx: number, nodeIdx: number, node: TalentNode) => void;
+  onSelectTalent?: (entity: EntityRef) => void;
   onExpand?: () => void;
 }) {
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [internalIdx, setInternalIdx] = useState(0);
   const [gridWidth, setGridWidth] = useState(0);
 
+  const isControlled = typeof selectedTreeIdx === 'number';
+  const selectedIdx = isControlled
+    ? Math.max(0, Math.min(trees.length - 1, selectedTreeIdx))
+    : internalIdx;
+
+  const handleSelectTree = (idx: number) => {
+    if (!isControlled) setInternalIdx(idx);
+    onSelectTreeIdx?.(idx);
+  };
+
   useEffect(() => {
-    if (!trees.length) return;
+    if (isControlled || !trees.length) return;
     let bestIdx = 0;
     let bestPts = -1;
     trees.forEach((tr, i) => {
@@ -271,8 +292,8 @@ export function VisualTalentTree({
         bestIdx = i;
       }
     });
-    setSelectedIdx(bestIdx);
-  }, [trees]);
+    setInternalIdx(bestIdx);
+  }, [trees, isControlled]);
 
   const activeTree = trees[selectedIdx] || trees[0];
   if (!activeTree) return null;
@@ -321,7 +342,7 @@ export function VisualTalentTree({
 
       {/* Talent nodes */}
       {colWidth > 0 &&
-        activeTree.talents.map((node) => {
+        activeTree.talents.map((node, nodeIdx) => {
           if (!node.row || !node.col) return null;
           const maxR = node.maxRank || 1;
           const current = node.rank || 0;
@@ -332,15 +353,25 @@ export function VisualTalentTree({
           const isPlannedNew = added > 0 || (plannerMode === 'respec' && effective > 0);
           const isMaxed = effective >= maxR && effective > 0;
           const isPartial = effective > 0 && effective < maxR;
+          const isUnlockable =
+            interactiveMode && effective === 0
+              ? canAddTalentPoint(trees, selectedIdx, nodeIdx).allowed
+              : false;
+          const isSelected = Boolean(
+            selectedNodeKey && (node.nodeKey || node.name) === selectedNodeKey
+          );
 
-          const borderColor =
-            added > 0
+          const borderColor = isSelected
+            ? '#f8fafc'
+            : added > 0
               ? '#38bdf8'
               : isMaxed
                 ? '#f5b041'
                 : isPartial
                   ? '#1eff00'
-                  : '#3a424e';
+                  : isUnlockable
+                    ? '#4ade80'
+                    : '#3a424e';
           const badgeColor =
             added > 0
               ? '#38bdf8'
@@ -348,7 +379,9 @@ export function VisualTalentTree({
                 ? '#f5b041'
                 : isPartial
                   ? '#1eff00'
-                  : '#94a3b8';
+                  : isUnlockable
+                    ? '#86efac'
+                    : '#94a3b8';
 
           const cellLeft = GRID_PAD_X + (node.col - 1) * colWidth;
           const cellTop = GRID_PAD_Y + (node.row - 1) * CELL_HEIGHT;
@@ -366,19 +399,30 @@ export function VisualTalentTree({
                 alignItems: 'center',
                 paddingTop: ICON_TOP,
               }}
-              onPress={() => onSelectTalent(buildTalentEntityRef(activeTree.name, node))}
+              onPress={() => {
+                if (onPressNode) {
+                  onPressNode(selectedIdx, nodeIdx, node);
+                } else if (onSelectTalent) {
+                  onSelectTalent(buildTalentEntityRef(activeTree.name, node));
+                }
+              }}
             >
               <View
                 style={{
                   width: ICON_SIZE,
                   height: ICON_SIZE,
                   borderRadius: 7,
-                  borderWidth: 2,
+                  borderWidth: isSelected ? 2.5 : 2,
                   borderColor,
                   backgroundColor: '#0e1117',
                   justifyContent: 'center',
                   alignItems: 'center',
-                  opacity: effective > 0 || isPlannedNew ? 1 : 0.45,
+                  opacity:
+                    effective > 0 || isPlannedNew
+                      ? 1
+                      : isUnlockable
+                        ? 0.82
+                        : 0.42,
                 }}
               >
                 <Image
@@ -399,7 +443,7 @@ export function VisualTalentTree({
               <Text
                 style={[
                   treeLocalStyles.nodeLabel,
-                  effective > 0 ? { color: '#e2e8f0' } : undefined,
+                  effective > 0 || isUnlockable ? { color: '#e2e8f0' } : undefined,
                   added > 0 ? { color: '#7dd3fc' } : undefined,
                 ]}
                 numberOfLines={2}
@@ -428,7 +472,7 @@ export function VisualTalentTree({
             <TouchableOpacity
               key={tr.name}
               style={[styles.talentTreeTab, active && styles.talentTreeTabActive]}
-              onPress={() => setSelectedIdx(idx)}
+              onPress={() => handleSelectTree(idx)}
             >
               {treeIconUri ? (
                 <Image source={{ uri: treeIconUri }} style={styles.talentTreeTabIcon} />
@@ -504,11 +548,13 @@ export function ExpandedTalentModal({
   talentCard,
   characterLevel,
   characterClass,
+  onEditInCalculator,
   onClose,
 }: {
   talentCard: TalentCardData | null;
   characterLevel?: string;
   characterClass?: string;
+  onEditInCalculator?: (card: TalentCardData) => void;
   onClose: () => void;
 }) {
   const [inspected, setInspected] = useState<EntityRef | null>(null);
@@ -526,6 +572,18 @@ export function ExpandedTalentModal({
               {talentCard?.mode === 'plan' ? ' • Overlaid on Your Build' : ' • Full Build Preview'}
             </Text>
           </View>
+          {talentCard && onEditInCalculator ? (
+            <TouchableOpacity
+              style={[styles.modalBtn, { backgroundColor: '#1e3a5f', borderColor: '#38bdf8' }]}
+              onPress={() => {
+                const card = talentCard;
+                onClose();
+                onEditInCalculator(card);
+              }}
+            >
+              <Text style={{ color: '#bae6fd', fontSize: 12.5, fontWeight: '700' }}>Edit</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity style={[styles.modalBtn, styles.closeBtn]} onPress={onClose}>
             <Text style={styles.closeBtnText}>Close</Text>
           </TouchableOpacity>
@@ -544,9 +602,22 @@ export function ExpandedTalentModal({
             />
           ) : null}
 
+          {talentCard && onEditInCalculator ? (
+            <TouchableOpacity
+              style={[styles.primaryBtn, { marginTop: 4 }]}
+              onPress={() => {
+                const card = talentCard;
+                onClose();
+                onEditInCalculator(card);
+              }}
+            >
+              <Text style={styles.primaryBtnText}>Edit in Talent Calculator</Text>
+            </TouchableOpacity>
+          ) : null}
+
           {talentCard?.url ? (
             <TouchableOpacity style={styles.linkBtn} onPress={() => Linking.openURL(talentCard.url)}>
-              <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
+              <Text style={styles.linkBtnText}>Open on wowforevertalent.com ↗</Text>
             </TouchableOpacity>
           ) : null}
         </ScrollView>

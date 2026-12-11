@@ -1,35 +1,48 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CharacterMemory, CharacterProfile, TalentTree } from './types';
 
-const CLASS_TALENT_LAYOUT_MEM = new Map<string, TalentTree[]>();
+const CLASS_TALENT_LAYOUT_MEM = new Map<string, { trees: TalentTree[]; version?: string }>();
 
 function normTalentKey(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-export async function fetchClassTalentLayout(charClass: string): Promise<TalentTree[]> {
+export async function fetchClassTalentLayoutWithVersion(
+  charClass: string
+): Promise<{ trees: TalentTree[]; version?: string }> {
   const slug = charClass.trim().toLowerCase().replace(/[^a-z]/g, '');
-  if (!slug) return [];
+  if (!slug) return { trees: [] };
   const cached = CLASS_TALENT_LAYOUT_MEM.get(slug);
   if (cached) return cached;
 
   const base = getArmoryProxyUrl();
-  if (!base) return [];
+  if (!base) return { trees: [] };
 
   try {
     const res = await fetch(`${base}/talents?class=${encodeURIComponent(slug)}`, {
       headers: { Accept: 'application/json' },
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { trees: [] };
     const data = await res.json();
     const trees: TalentTree[] = Array.isArray(data?.talentTrees) ? data.talentTrees : [];
+    const version: string | undefined =
+      typeof data?.talentVersion === 'string' && data.talentVersion.trim()
+        ? data.talentVersion.trim()
+        : undefined;
     if (trees.length > 0) {
-      CLASS_TALENT_LAYOUT_MEM.set(slug, trees);
+      const entry = { trees, version };
+      CLASS_TALENT_LAYOUT_MEM.set(slug, entry);
+      return entry;
     }
-    return trees;
+    return { trees: [], version };
   } catch {
-    return [];
+    return { trees: [] };
   }
+}
+
+export async function fetchClassTalentLayout(charClass: string): Promise<TalentTree[]> {
+  const { trees } = await fetchClassTalentLayoutWithVersion(charClass);
+  return trees;
 }
 
 export function maxTalentPointsForLevel(level?: number): number {
@@ -508,6 +521,10 @@ export async function fetchCharacterProfile(
       mainRenderUrl: typeof data.mainRenderUrl === 'string' ? data.mainRenderUrl : undefined,
       equipment: Array.isArray(data.equipment) ? data.equipment : [],
       stats: data.stats && typeof data.stats === 'object' ? data.stats : undefined,
+      talentVersion:
+        typeof data.talentVersion === 'string' && data.talentVersion.trim()
+          ? data.talentVersion.trim()
+          : undefined,
       talentTrees: Array.isArray(data.talentTrees) ? data.talentTrees : [],
       professions: Array.isArray(data.professions) ? data.professions : [],
       reputations: Array.isArray(data.reputations) ? data.reputations : [],

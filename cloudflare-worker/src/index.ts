@@ -274,21 +274,26 @@ type ForeverTreeTemplate = {
   }[];
 };
 
+type ForeverClassLayout = {
+  version: string;
+  trees: ForeverTreeTemplate[];
+};
+
 async function fetchForeverClassTalentLayout(
   charClass: string,
   ctx: ExecutionContext
-): Promise<ForeverTreeTemplate[] | null> {
+): Promise<ForeverClassLayout | null> {
   const slug = charClass.trim().toLowerCase().replace(/[^a-z]/g, '');
   if (!slug) return null;
 
-  const cacheUrl = `https://wowforevertalent.com/__edge_cache/layout/v3/${slug}`;
+  const cacheUrl = `https://wowforevertalent.com/__edge_cache/layout/v4/${slug}`;
   const cacheReq = new Request(cacheUrl, { method: 'GET' });
   const edgeCache = caches.default;
 
   try {
     const cached = await edgeCache.match(cacheReq);
     if (cached) {
-      return (await cached.json()) as ForeverTreeTemplate[];
+      return (await cached.json()) as ForeverClassLayout;
     }
   } catch {}
 
@@ -308,6 +313,9 @@ async function fetchForeverClassTalentLayout(
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>');
     const unwrapped = unwrapAstroProp([0, JSON.parse(decoded)]);
+    const version = typeof unwrapped?.version === 'string' && unwrapped.version.trim()
+      ? unwrapped.version.trim()
+      : 'beta-20261125-388d9054';
     const rawTrees: any[] = unwrapped?.viewClass?.trees || unwrapped?.gameClass?.trees || [];
     if (!Array.isArray(rawTrees) || rawTrees.length === 0) return null;
 
@@ -343,14 +351,15 @@ async function fetchForeverClassTalentLayout(
       };
     });
 
-    const cacheResp = new Response(JSON.stringify(trees), {
+    const result: ForeverClassLayout = { version, trees };
+    const cacheResp = new Response(JSON.stringify(result), {
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'public, max-age=86400',
       },
     });
     ctx.waitUntil(edgeCache.put(cacheReq, cacheResp));
-    return trees;
+    return result;
   } catch {
     return null;
   }
@@ -622,7 +631,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'wow-forever-armory-proxy',
-        version: 3,
+        version: 4,
         usage: '/character?region=us&name=Firstname+Surname | /talents?class=druid',
       });
     }
@@ -636,9 +645,9 @@ export default {
       if (!layout) {
         return jsonResponse({ error: `Could not load WoW: Forever talent layout for "${charClass}".` }, 404);
       }
-      const { talentTrees } = parseTalents(null, layout);
+      const { talentTrees } = parseTalents(null, layout.trees);
       return jsonResponse(
-        { charClass, talentTrees },
+        { charClass, talentVersion: layout.version, talentTrees },
         200,
         { 'Cache-Control': 'public, max-age=86400' }
       );
@@ -719,7 +728,7 @@ export default {
 
       const media = parseMedia(mediaRes.data);
       const stats = parseStats(statsRes.data);
-      const { inferredSpec, talentSplit, talentTrees } = parseTalents(specsRes.data, classLayout);
+      const { inferredSpec, talentSplit, talentTrees } = parseTalents(specsRes.data, classLayout?.trees || null);
       const professions = await parseProfessions(profRes.data, region, token);
       const reputations = parseReputations(repRes.data);
 
@@ -781,6 +790,7 @@ export default {
         ...media,
         equipment,
         stats,
+        talentVersion: classLayout?.version,
         talentTrees,
         professions,
         reputations,

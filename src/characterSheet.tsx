@@ -15,6 +15,7 @@ import { EntityTooltipCard } from './components';
 import { VisualGearPaperDoll } from './gearPaperDoll';
 import { getIconUrl } from './markdown';
 import { styles } from './styles';
+import { encodeWowForeverTalentUrl } from './talentCalc';
 import { VisualTalentTree } from './talentTree';
 import {
   CharacterMemory,
@@ -78,6 +79,7 @@ export function CharacterSheetModal({
   syncError,
   onRefresh,
   onOpenSettings,
+  onOpenTalentCalculator,
   onClose,
 }: {
   visible: boolean;
@@ -87,6 +89,7 @@ export function CharacterSheetModal({
   syncError?: string;
   onRefresh: () => void;
   onOpenSettings: () => void;
+  onOpenTalentCalculator?: () => void;
   onClose: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<SheetTab>('character');
@@ -347,14 +350,32 @@ export function CharacterSheetModal({
                 </View>
               )}
 
+              {onOpenTalentCalculator ? (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    onClose();
+                    onOpenTalentCalculator();
+                  }}
+                >
+                  <Text style={styles.primaryBtnText}>Open in Talent Calculator</Text>
+                </TouchableOpacity>
+              ) : null}
+
               {displayClass ? (
                 <TouchableOpacity
                   style={styles.linkBtn}
                   onPress={() =>
-                    Linking.openURL(`https://wowforevertalent.com/${displayClass.toLowerCase()}`)
+                    Linking.openURL(
+                      encodeWowForeverTalentUrl(
+                        displayClass,
+                        profile.talentTrees,
+                        profile.talentVersion
+                      )
+                    )
                   }
                 >
-                  <Text style={styles.linkBtnText}>Open WoW: Forever Talent Calculator ↗</Text>
+                  <Text style={styles.linkBtnText}>Open on wowforevertalent.com ↗</Text>
                 </TouchableOpacity>
               ) : null}
             </>

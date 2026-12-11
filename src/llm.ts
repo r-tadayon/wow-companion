@@ -303,7 +303,7 @@ export async function runAgentTurn(
     .filter((m) => !m.isAck)
     .map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: m.text }],
+      parts: [{ text: m.llmPromptText || m.text }],
     }));
   const MAX_TOOL_STEPS = 10;
   let hadApiError = false;

@@ -131,6 +131,7 @@ export type CharacterProfile = {
   mainRenderUrl?: string;
   equipment: EquippedItem[];
   stats?: CharacterStats;
+  talentVersion?: string;
   talentTrees: TalentTree[];
   professions: ProfessionEntry[];
   reputations: ReputationEntry[];
@@ -173,6 +174,7 @@ export type TalentCardData = {
   notes: string;
   url: string;
   mode?: 'plan' | 'respec';
+  talentVersion?: string;
   trees?: TalentTree[];
 };
 
@@ -222,6 +224,7 @@ export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  llmPromptText?: string;
   isAck?: boolean;
   mapCard?: MapCardData;
   talentCard?: TalentCardData;

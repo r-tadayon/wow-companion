@@ -26,10 +26,11 @@ import { LocationPickerModal, PlayerLocationSelection } from './src/locationPick
 import { generateQuickAck, runAgentTurn } from './src/llm';
 import { MarkdownText } from './src/markdown';
 import { styles } from './src/styles';
+import { CalculatorSendPayload, TalentCalculatorModal } from './src/talentCalculator';
 import { ExpandedTalentModal } from './src/talentTree';
 import {
   AppPreferences, CharacterMemory, CharacterProfile, ChatMessage,
-  EffortLevel, EntityRef, GearLoadoutCardData, MapCardData, TalentCardData,
+  EffortLevel, EntityRef, GearLoadoutCardData, MapCardData, TalentCardData, TalentTree,
 } from './src/types';
 
 function formatHeaderTitle(m: CharacterMemory, p: CharacterProfile | null): string {
@@ -76,6 +77,12 @@ function CompanionScreen() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [expandedMap, setExpandedMap] = useState<MapCardData | null>(null);
   const [expandedTalent, setExpandedTalent] = useState<TalentCardData | null>(null);
+  const [talentCalcState, setTalentCalcState] = useState<{
+    visible: boolean;
+    initialClass?: string;
+    initialTrees?: TalentTree[];
+    initialVersion?: string;
+  }>({ visible: false });
   const [expandedGear, setExpandedGear] = useState<GearLoadoutCardData | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<EntityRef | null>(null);
   const [selectedAuctionItem, setSelectedAuctionItem] = useState<string | null>(null);
@@ -218,11 +225,38 @@ function CompanionScreen() {
     setSettingsOpen(false);
   };
 
-  const sendMessage = async (overridePrompt?: string) => {
+  const openTalentCalculator = useCallback((card?: TalentCardData) => {
+    if (card) {
+      setTalentCalcState({
+        visible: true,
+        initialClass: card.charClass,
+        initialTrees: card.trees,
+        initialVersion: card.talentVersion || profileRef.current?.talentVersion,
+      });
+    } else {
+      setTalentCalcState({
+        visible: true,
+        initialClass: profileRef.current?.charClass || prefsRef.current.memory.charClass,
+        initialTrees: undefined,
+        initialVersion: profileRef.current?.talentVersion,
+      });
+    }
+  }, []);
+
+  const sendMessage = async (
+    overridePrompt?: string,
+    options?: { talentCard?: TalentCardData; llmPromptText?: string }
+  ) => {
     const prompt = (overridePrompt ?? input).trim();
     if (!prompt || loading || !apiKey) return;
     const now = Date.now();
-    const userMsg: ChatMessage = { id: String(now), role: 'user', text: prompt };
+    const userMsg: ChatMessage = {
+      id: String(now),
+      role: 'user',
+      text: prompt,
+      ...(options?.llmPromptText ? { llmPromptText: options.llmPromptText } : {}),
+      ...(options?.talentCard ? { talentCard: options.talentCard } : {}),
+    };
     const updatedHistory = [...messages, userMsg];
     setMessages(updatedHistory);
     setInput('');
@@ -404,9 +438,17 @@ function CompanionScreen() {
               </Text>
             </View>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.memoryPill} onPress={() => setSettingsOpen(true)}>
-            <Text style={styles.editBtn}>Settings</Text>
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.talentsPill}
+              onPress={() => openTalentCalculator()}
+            >
+              <Text style={styles.talentsPillText}>Talents</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.memoryPill} onPress={() => setSettingsOpen(true)}>
+              <Text style={styles.editBtn}>Settings</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={styles.locationBar}>
@@ -496,7 +538,9 @@ function CompanionScreen() {
               style={[
                 styles.bubble,
                 m.role === 'user'
-                  ? styles.userBubble
+                  ? m.talentCard
+                    ? styles.userBubbleWide
+                    : styles.userBubble
                   : m.isAck
                     ? styles.ackBubble
                     : styles.botBubble,
@@ -513,6 +557,7 @@ function CompanionScreen() {
                 message={m}
                 onExpandMap={setExpandedMap}
                 onExpandTalent={setExpandedTalent}
+                onEditTalent={(card) => openTalentCalculator(card)}
                 onExpandGear={setExpandedGear}
                 onSelectEntity={setSelectedEntity}
                 onSelectAuction={setSelectedAuctionItem}
@@ -573,6 +618,7 @@ function CompanionScreen() {
         syncError={armoryError}
         onRefresh={() => syncArmoryProfile(prefsRef.current, { forceRefresh: true })}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTalentCalculator={() => openTalentCalculator()}
         onClose={() => setCharacterSheetOpen(false)}
       />
       <LocationPickerModal
@@ -619,7 +665,23 @@ function CompanionScreen() {
         talentCard={expandedTalent}
         characterLevel={characterProfile?.level ? String(characterProfile.level) : prefs.memory.level}
         characterClass={characterProfile?.charClass || prefs.memory.charClass}
+        onEditInCalculator={(card) => openTalentCalculator(card)}
         onClose={() => setExpandedTalent(null)}
+      />
+      <TalentCalculatorModal
+        visible={talentCalcState.visible}
+        initialClass={talentCalcState.initialClass}
+        initialTrees={talentCalcState.initialTrees}
+        initialVersion={talentCalcState.initialVersion}
+        baselineClass={characterProfile?.charClass || prefs.memory.charClass}
+        baselineTrees={characterProfile?.talentTrees}
+        onSendToChat={(payload: CalculatorSendPayload) =>
+          sendMessage(payload.visibleText, {
+            talentCard: payload.talentCard,
+            llmPromptText: payload.llmPromptText,
+          })
+        }
+        onClose={() => setTalentCalcState((prev) => ({ ...prev, visible: false }))}
       />
       <ExpandedGearModal
         gearCard={expandedGear}
