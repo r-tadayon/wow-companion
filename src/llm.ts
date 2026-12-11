@@ -99,27 +99,52 @@ async function postGeminiWithRetry(
   return { status: lastStatus, data: lastData };
 }
 
+const GENERIC_ACKS = [
+  "I'll get right on that — give me just a sec.",
+  'Let me check on that for you, one moment!',
+  'On it! Hang tight for a second while I pull that together.',
+  'Sure thing — let me look into that for you.',
+  'Good question — give me a moment to check.',
+  'Let me check, I’ll be right back with the details.',
+  'On it — give me a sec to make sure I get this right for you.',
+  'Give me just a moment to look that up.',
+];
+
+let lastGenericAckIdx = -1;
+
+function pickGenericAck(): string {
+  let idx = Math.floor(Math.random() * GENERIC_ACKS.length);
+  if (idx === lastGenericAckIdx) {
+    idx = (idx + 1) % GENERIC_ACKS.length;
+  }
+  lastGenericAckIdx = idx;
+  return GENERIC_ACKS[idx];
+}
+
 function buildFallbackAck(userPrompt: string): string {
+  if (Math.random() < 0.45) {
+    return pickGenericAck();
+  }
   const q = userPrompt.toLowerCase();
   if (/\b(ah|auction|price|writ|crate|gold|flip|margin|profit|buy|sell|cheap)\b/.test(q)) {
     return 'On it — let me check the Auction House and run the numbers for you. One sec!';
   }
   if (/\b(flight|fp|nearest|closest|repair|mailbox|mail|inn|vendor|npc|trainer|where)\b/.test(q)) {
-    return 'Sure thing — let me check the map and double-check who is actually there for you. One sec!';
+    return 'Let me check the map and double-check who is actually spawned there — one sec!';
   }
   if (/\b(stat|stats|priority|priorities|intellect|stamina|spirit|spell power|agility|strength)\b/.test(q)) {
-    return 'Good question — give me a sec to put that stat breakdown together for your character!';
+    return 'Give me a sec to put that stat breakdown together for your character.';
   }
   if (/\b(talent|spec|build|pvp|feral|resto|balance|respec|point)\b/.test(q)) {
-    return 'Got it — let me look over your talents and put a solid recommendation together. One sec!';
+    return 'Let me look over your talents and put a solid recommendation together — one sec!';
   }
   if (/\b(dungeon|raid|boss|guide|sm|vc|zf|brd|gnomer|dalaran|drowned|quest)\b/.test(q)) {
-    return 'Sure — let me pull up the details on that for you. Give me just a moment!';
+    return 'Let me pull up the details on that for you — give me just a moment.';
   }
   if (/\b(bis|gear|upgrade|loot|drop|weapon|armor)\b/.test(q)) {
-    return 'On it — let me look over your gear and find the best options for you. One sec!';
+    return 'Let me look over your gear and find the best options for you — one sec!';
   }
-  return 'Got it — let me look into that for you so I give you a solid answer. One sec!';
+  return pickGenericAck();
 }
 
 export async function generateQuickAck(
@@ -128,7 +153,12 @@ export async function generateQuickAck(
   context?: { spec?: string; charClass?: string }
 ): Promise<string> {
   const cleaned = userPrompt.trim();
-  if (!cleaned) return buildFallbackAck('');
+  if (!cleaned) return pickGenericAck();
+
+  // ~35% of the time, reply immediately with a natural generic ack for conversational variety
+  if (Math.random() < 0.35) {
+    return pickGenericAck();
+  }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 2400) : null;
@@ -149,11 +179,13 @@ export async function generateQuickAck(
                 text:
                   `You are a friendly World of Warcraft: Forever companion talking to a player${roleHint ? ` (${roleHint})` : ''}.\n` +
                   `The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
-                  'Write ONE short, natural, conversational sentence (10-20 words) like a helpful guildmate that acknowledges ONLY what they actually asked and lets them know you need a moment to put together an accurate answer.\n' +
-                  'Good examples:\n' +
-                  '- "The best fishing drops? Sure, let me look that up for you — one sec!"\n' +
-                  '- "PvP stat priorities? Sure, give me a moment to put that breakdown together for you!"\n' +
-                  '- "Cheapest writs on the AH? On it — let me check the listings and add them up. One sec!"\n' +
+                  'Write ONE short, casual, natural sentence (6-18 words) like a helpful guildmate letting them know you are on it and need a moment to put together a solid answer.\n' +
+                  'Vary your phrasing naturally — do NOT always repeat their question as "<topic>? Sure!". Mix styles like:\n' +
+                  '- "On it — let me check those stat priorities for you, one sec!"\n' +
+                  '- "Let me look up those fishing drops for you, hang tight."\n' +
+                  '- "I\'ll check the AH and crunch those numbers — give me a moment."\n' +
+                  '- "Good question, let me pull that up for you real quick."\n' +
+                  '- "Sure thing, I\'ll get right on that!"\n' +
                   'STRICT RULES: NEVER mention any zone, city, or location the player did not ask about. NEVER use tech jargon like "database", "live data", "API", or "sources". Do NOT answer the question yet. No markdown, quotes, or bullet points.',
               },
             ],
@@ -162,7 +194,7 @@ export async function generateQuickAck(
         generationConfig: {
           thinkingConfig: { thinkingLevel: 'minimal' },
           maxOutputTokens: 60,
-          temperature: 0.4,
+          temperature: 0.75,
         },
       }),
       ...(controller ? { signal: controller.signal } : {}),
@@ -180,7 +212,7 @@ export async function generateQuickAck(
 
     if (
       text &&
-      text.length >= 12 &&
+      text.length >= 10 &&
       text.length <= 220 &&
       !/\b(live database|database|api|backend)\b/i.test(text)
     ) {
