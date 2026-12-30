@@ -32,6 +32,11 @@
       "expo-secure-store",
       "expo-web-browser"
     ],
-    "scheme": "wow-companion"
+    "scheme": "wow-companion",
+    "extra": {
+      "eas": {
+        "projectId": "cb9ae077-203a-4b67-9717-3bdea64e9ef8"
+      }
+    }
   }
 }
