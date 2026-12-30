@@ -71,6 +71,11 @@ npx eas-cli@latest login
 npx eas-cli@latest build --platform android --profile release-apk
 ```
 
+### Ship Instant Over-The-Air JS/UI Updates (No New APK Required)
+```bash
+npx eas-cli@latest update --channel production --message "Describe your update"
+```
+
 ### Self-Hosting the Armory Worker (Optional)
 See [cloudflare-worker/README.md](cloudflare-worker/README.md) for instructions on deploying your own Battle.net Armory proxy on Cloudflare Workers Free Tier and pointing `EXPO_PUBLIC_ARMORY_PROXY_URL` to it.
 

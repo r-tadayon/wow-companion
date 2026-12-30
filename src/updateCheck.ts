@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Updates from 'expo-updates';
 
 export const APP_VERSION = '0.1.0';
 export const GITHUB_REPO = 'r-tadayon/wow-companion';
@@ -12,6 +13,29 @@ export type UpdateInfo = {
   releaseUrl: string;
   apkUrl?: string;
 };
+
+/**
+ * Checks EAS Update for a silent Over-The-Air JS/UI update matching the current
+ * native runtimeVersion. Downloads it in the background if available.
+ * Returns true when an OTA update is downloaded and ready to reload.
+ */
+export async function checkAndFetchOtaUpdate(): Promise<boolean> {
+  if (__DEV__ || !Updates.isEnabled) return false;
+  try {
+    const check = await Updates.checkForUpdateAsync();
+    if (!check.isAvailable) return false;
+    const fetched = await Updates.fetchUpdateAsync();
+    return Boolean(fetched.isNew);
+  } catch {
+    return false;
+  }
+}
+
+export async function applyOtaUpdate(): Promise<void> {
+  try {
+    await Updates.reloadAsync();
+  } catch {}
+}
 
 function parseSemver(v: string): [number, number, number] {
   const clean = v.trim().replace(/^v/i, '').split('-')[0];
@@ -29,6 +53,10 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return false;
 }
 
+/**
+ * Checks GitHub Releases for a newer native APK version (used when native code,
+ * permissions, or appVersion changes require downloading a new .apk).
+ */
 export async function checkForAppUpdate(): Promise<UpdateInfo | null> {
   try {
     const cachedRaw = await AsyncStorage.getItem(UPDATE_CACHE_KEY);

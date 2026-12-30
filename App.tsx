@@ -40,7 +40,12 @@ import {
   AppPreferences, CharacterMemory, CharacterProfile, ChatMessage,
   EffortLevel, EntityRef, GearLoadoutCardData, MapCardData, TalentCardData, TalentTree,
 } from './src/types';
-import { checkForAppUpdate, UpdateInfo } from './src/updateCheck';
+import {
+  applyOtaUpdate,
+  checkAndFetchOtaUpdate,
+  checkForAppUpdate,
+  UpdateInfo,
+} from './src/updateCheck';
 
 function formatHeaderTitle(m: CharacterMemory, p: CharacterProfile | null): string {
   if (p?.fullName) return p.fullName;
@@ -100,6 +105,7 @@ function CompanionScreen() {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
+  const [otaUpdateReady, setOtaUpdateReady] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
@@ -217,6 +223,12 @@ function CompanionScreen() {
           })
           .catch(() => {});
       }
+
+      checkAndFetchOtaUpdate()
+        .then((ready) => {
+          if (ready) setOtaUpdateReady(true);
+        })
+        .catch(() => {});
 
       checkForAppUpdate()
         .then((info) => {
@@ -683,7 +695,32 @@ function CompanionScreen() {
           ) : null}
         </View>
 
-        {updateInfo ? (
+        {otaUpdateReady ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingHorizontal: 12,
+              paddingVertical: 7,
+              backgroundColor: '#132d1f',
+              borderBottomWidth: 1,
+              borderBottomColor: '#2f6f44',
+              gap: 8,
+            }}
+          >
+            <TouchableOpacity style={{ flex: 1 }} onPress={applyOtaUpdate}>
+              <Text style={{ color: '#86efac', fontSize: 12, fontWeight: '700' }}>
+                Update downloaded — Tap to restart &amp; apply
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setOtaUpdateReady(false)}>
+              <Text style={{ color: '#94a3b8', fontSize: 15, fontWeight: '700', paddingHorizontal: 4 }}>
+                ×
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : updateInfo ? (
           <View
             style={{
               flexDirection: 'row',

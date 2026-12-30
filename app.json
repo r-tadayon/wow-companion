@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.rtadayon.wowforevercompanion",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#121317",
         "foregroundImage": "./assets/android-icon-foreground.png"
@@ -33,6 +33,14 @@
       "expo-web-browser"
     ],
     "scheme": "wow-companion",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/cb9ae077-203a-4b67-9717-3bdea64e9ef8",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
     "extra": {
       "eas": {
         "projectId": "cb9ae077-203a-4b67-9717-3bdea64e9ef8"
