@@ -228,7 +228,16 @@ export async function discoverOpenRouterModels(apiKey: string): Promise<{
     const curated: ModelOption[] = [DEFAULT_OPENROUTER_MODELS[0]];
     const seen = new Set<string>(['openrouter/free']);
 
-    // Add up to 4 live :free models that explicitly support tool calling
+    // Add up to 5 reliable live :free models that explicitly support tool calling
+    const freePriority = [
+      'nvidia/nemotron-3.5-lightning:free',
+      'z-ai/glm-5.3:free',
+      'google/gemma-4-31b-it:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'scaledown/toolcall:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+    ];
     const freeToolModels = raw
       .filter((m) => {
         const id = String(m?.id || '');
@@ -238,13 +247,21 @@ export async function discoverOpenRouterModels(apiKey: string): Promise<{
         const promptCost = Number(m?.pricing?.prompt ?? 1);
         return (
           id.endsWith(':free') &&
+          !id.startsWith('~') &&
           promptCost === 0 &&
           params.includes('tools') &&
           !id.includes('vision-only')
         );
       })
-      .sort((a, b) => Number(b?.context_length || 0) - Number(a?.context_length || 0))
-      .slice(0, 4);
+      .sort((a, b) => {
+        const ia = freePriority.indexOf(String(a.id));
+        const ib = freePriority.indexOf(String(b.id));
+        if (ia !== -1 || ib !== -1) {
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        }
+        return Number(b?.context_length || 0) - Number(a?.context_length || 0);
+      })
+      .slice(0, 5);
 
     for (const m of freeToolModels) {
       const id = String(m.id);
@@ -378,6 +395,9 @@ export async function loadPreferences(): Promise<AppPreferences> {
         effort: parsed.effort || DEFAULT_PREFS.effort,
         availableModels: models,
         memory: { ...EMPTY_MEMORY, ...(parsed.memory || {}) },
+        characterSetupDismissed: Boolean(
+          parsed.characterSetupDismissed || parsed.memory?.characterName?.trim()
+        ),
       };
     }
     // Migrate character memory forward cleanly if user previously used v5 preferences

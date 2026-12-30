@@ -14,7 +14,14 @@ import {
 import { prefetchEntitiesInText } from './wowdb';
 
 const OPENROUTER_CHAT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
-const LLM_TIMEOUT_MS = 45000;
+const LLM_TIMEOUT_PAID_MS = 45000;
+const LLM_TIMEOUT_FREE_MS = 25000;
+
+const DEFAULT_FREE_FALLBACKS = [
+  'nvidia/nemotron-3.5-lightning:free',
+  'z-ai/glm-5.3:free',
+  'google/gemma-4-31b-it:free',
+];
 
 function convertSchemaTypes(node: any): any {
   if (!node || typeof node !== 'object') return node;
@@ -61,8 +68,53 @@ function buildOpenRouterReasoning(
   };
 }
 
+function parseOpenRouterBody(rawText: string, status: number, statusText?: string): any {
+  // OpenRouter may emit leading SSE keep-alive comment lines (e.g. ": OPENROUTER PROCESSING")
+  // or empty bodies when an upstream free provider disconnects mid-flight after HTTP 200 headers.
+  const cleaned = rawText
+    .split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith(':'))
+    .join('\n')
+    .trim();
+
+  if (!cleaned) {
+    return {
+      error: {
+        message: 'Upstream provider returned an empty response while processing.',
+        code: 'EMPTY_BODY',
+        transient: true,
+      },
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    // OpenRouter can also report upstream errors inside choices[0].error with HTTP 200
+    const choiceErr = parsed?.choices?.[0]?.error;
+    if (!parsed?.error && choiceErr) {
+      return {
+        error: {
+          message: String(choiceErr.message || 'Upstream provider error.'),
+          code: choiceErr.code ?? status,
+          transient: true,
+        },
+      };
+    }
+    return parsed;
+  } catch {
+    return {
+      error: {
+        message: `Malformed response from AI provider (HTTP ${status}${statusText ? ` ${statusText}` : ''}).`,
+        code: 'MALFORMED_JSON',
+        transient: true,
+      },
+    };
+  }
+}
+
 function isTransientOpenRouterError(status: number, data: any): boolean {
-  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+  if (data?.error?.transient) return true;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 408) {
     return true;
   }
   const msg = String(data?.error?.message || '').toLowerCase();
@@ -71,7 +123,11 @@ function isTransientOpenRouterError(status: number, data: any): boolean {
     msg.includes('temporarily') ||
     msg.includes('overloaded') ||
     msg.includes('high demand') ||
-    msg.includes('provider returned error')
+    msg.includes('provider returned error') ||
+    msg.includes('empty response') ||
+    msg.includes('malformed response') ||
+    msg.includes('timed out') ||
+    msg.includes('upstream')
   );
 }
 
@@ -79,18 +135,45 @@ async function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function buildFreeFallbackList(prefs: AppPreferences): string[] {
+  const fromCatalog = prefs.availableModels
+    .filter((m) => m.isFree && m.id !== 'openrouter/free' && m.id !== prefs.modelId && !m.id.startsWith('~'))
+    .map((m) => m.id);
+  const combined = [...fromCatalog, ...DEFAULT_FREE_FALLBACKS].filter(
+    (id, idx, arr) => id !== prefs.modelId && arr.indexOf(id) === idx
+  );
+  return combined.slice(0, 3);
+}
+
 async function postOpenRouterWithRetry(
   apiKey: string,
   payload: Record<string, any>,
-  maxRetries = 2
+  fallbackModels: string[] = [],
+  maxRetries = 3
 ): Promise<{ status: number; data: any }> {
   let lastStatus = 0;
   let lastData: any = null;
-  let activePayload = payload;
+  let activePayload: Record<string, any> = { ...payload };
+  const primaryModel = String(payload.model || 'openrouter/free');
+  const isFree = isFreeModelId(primaryModel);
+  const timeoutMs = isFree ? LLM_TIMEOUT_FREE_MS : LLM_TIMEOUT_PAID_MS;
+
+  // On free models, attach OpenRouter's native fallback models list on the first try
+  if (isFree && fallbackModels.length > 0 && !activePayload.models) {
+    activePayload.models = [primaryModel, ...fallbackModels.slice(0, 2)];
+  }
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    // On retries for free models, explicitly rotate to individual live fallback models
+    // so a stalled/broken upstream provider is bypassed cleanly
+    if (isFree && attempt > 0 && fallbackModels.length > 0) {
+      const altModel = fallbackModels[(attempt - 1) % fallbackModels.length];
+      const { models: _omitModels, ...rest } = activePayload;
+      activePayload = { ...rest, model: altModel };
+    }
+
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), LLM_TIMEOUT_MS) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
     try {
       const res = await fetch(OPENROUTER_CHAT_ENDPOINT, {
@@ -105,15 +188,30 @@ async function postOpenRouterWithRetry(
         ...(controller ? { signal: controller.signal } : {}),
       });
       lastStatus = res.status;
-      lastData = await res.json().catch(() => ({
-        error: { message: `HTTP ${res.status} ${res.statusText || 'Error'}` },
-      }));
+      const rawText = await res.text().catch(() => '');
+      lastData = parseOpenRouterBody(rawText, res.status, res.statusText);
 
-      if (!lastData?.error && res.ok) {
+      const msg = lastData?.choices?.[0]?.message;
+      const hasUsableChoice =
+        Boolean(msg) &&
+        (extractMessageText(msg?.content).length > 0 ||
+          (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0));
+
+      if (!lastData?.error && res.ok && hasUsableChoice) {
         return { status: res.status, data: lastData };
       }
 
-      // If a model rejects the optional reasoning parameter with 400, strip it and retry once immediately
+      if (!lastData?.error && res.ok && !hasUsableChoice) {
+        lastData = {
+          error: {
+            message: 'Upstream model returned an empty reply.',
+            code: 'EMPTY_CHOICE',
+            transient: true,
+          },
+        };
+      }
+
+      // If a model rejects the optional reasoning parameter with 400, strip it and retry immediately
       const errMsg = String(lastData?.error?.message || '').toLowerCase();
       if (
         res.status === 400 &&
@@ -125,8 +223,14 @@ async function postOpenRouterWithRetry(
         continue;
       }
 
+      // If a free model rejects tools or returns 404/400 on a fallback, rotate to the next free model
+      if (isFree && (res.status === 400 || res.status === 404) && attempt < maxRetries && fallbackModels.length > 0) {
+        await sleepMs(600);
+        continue;
+      }
+
       if (attempt < maxRetries && isTransientOpenRouterError(res.status, lastData)) {
-        await sleepMs(1400 * (attempt + 1));
+        await sleepMs(1000 * (attempt + 1));
         continue;
       }
       return { status: res.status, data: lastData };
@@ -136,12 +240,13 @@ async function postOpenRouterWithRetry(
       lastData = {
         error: {
           message: aborted
-            ? 'Request timed out while waiting for OpenRouter.'
+            ? 'The AI provider took too long to respond.'
             : String(err?.message || 'Network error calling OpenRouter.'),
+          transient: true,
         },
       };
       if (attempt < maxRetries) {
-        await sleepMs(1400 * (attempt + 1));
+        await sleepMs(1000 * (attempt + 1));
         continue;
       }
       return { status: lastStatus, data: lastData };
@@ -412,6 +517,9 @@ export async function runAgentTurn(
 
   const messages: any[] = buildMessages();
   const reasoning = buildOpenRouterReasoning(activePrefs);
+  const freeFallbacks = isFreeModelId(activePrefs.modelId)
+    ? buildFreeFallbackList(activePrefs)
+    : [];
   const MAX_TOOL_STEPS = 10;
   let hadApiError = false;
 
@@ -425,13 +533,17 @@ export async function runAgentTurn(
       content: buildSystemPrompt(activePrefs.memory, characterProfile),
     };
 
-    const { status, data } = await postOpenRouterWithRetry(apiKey, {
-      model: activePrefs.modelId,
-      messages,
-      tools: OPENROUTER_TOOLS,
-      tool_choice: 'auto',
-      ...(reasoning ? { reasoning } : {}),
-    });
+    const { status, data } = await postOpenRouterWithRetry(
+      apiKey,
+      {
+        model: activePrefs.modelId,
+        messages,
+        tools: OPENROUTER_TOOLS,
+        tool_choice: 'auto',
+        ...(reasoning ? { reasoning } : {}),
+      },
+      freeFallbacks
+    );
 
     if (data?.error || status >= 400) {
       hadApiError = true;
@@ -507,11 +619,15 @@ export async function runAgentTurn(
       content:
         'Stop calling tools and write your complete, clear final answer to the user now based strictly on the verified tool results above.',
     });
-    const { data: synthData } = await postOpenRouterWithRetry(apiKey, {
-      model: activePrefs.modelId,
-      messages,
-      ...(reasoning ? { reasoning } : {}),
-    });
+    const { data: synthData } = await postOpenRouterWithRetry(
+      apiKey,
+      {
+        model: activePrefs.modelId,
+        messages,
+        ...(reasoning ? { reasoning } : {}),
+      },
+      freeFallbacks
+    );
     finalReply = extractMessageText(synthData?.choices?.[0]?.message?.content);
   }
 

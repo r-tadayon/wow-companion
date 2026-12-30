@@ -145,6 +145,7 @@ export type AppPreferences = {
   effort: EffortLevel;
   availableModels: ModelOption[];
   memory: CharacterMemory;
+  characterSetupDismissed?: boolean;
 };
 
 export type EntityRef = {

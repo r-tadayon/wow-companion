@@ -7,6 +7,8 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   applyProfileToMemory,
   fetchCharacterProfile,
+  FOREVER_REGIONS,
+  FOREVER_RULESETS,
   getArmoryProxyUrl,
   isProfileStale,
   loadCachedCharacterProfile,
@@ -77,6 +79,9 @@ function CompanionScreen() {
   const [syncingArmory, setSyncingArmory] = useState(false);
   const [armoryError, setArmoryError] = useState('');
   const [armoryStatus, setArmoryStatus] = useState('');
+  const [setupCharName, setSetupCharName] = useState('');
+  const [setupRegion, setSetupRegion] = useState('US');
+  const [setupRuleset, setSetupRuleset] = useState('PvP');
   const [characterSheetOpen, setCharacterSheetOpen] = useState(false);
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -119,15 +124,15 @@ function CompanionScreen() {
     async (
       targetPrefs: AppPreferences,
       opts?: { forceRefresh?: boolean; silent?: boolean }
-    ) => {
+    ): Promise<boolean> => {
       const charName = (targetPrefs.memory.characterName || '').trim();
       const region = (targetPrefs.memory.region || 'US').trim();
       const ruleset = (targetPrefs.memory.ruleset || '').trim();
       if (!charName || !charName.includes(' ')) {
         if (!opts?.silent) {
-          setArmoryError('Enter your WoW: Forever Character Name (First Last) in Settings.');
+          setArmoryError('Enter your WoW: Forever Character Name (First Last), e.g. "Tamsin Oakhollow".');
         }
-        return;
+        return false;
       }
       if (!getArmoryProxyUrl()) {
         if (!opts?.silent) {
@@ -138,7 +143,7 @@ function CompanionScreen() {
             'Armory backend Worker URL not yet configured in src/armory.ts.'
           );
         }
-        return;
+        return false;
       }
 
       setSyncingArmory(true);
@@ -155,19 +160,25 @@ function CompanionScreen() {
         setCharacterProfile(fetched);
         profileRef.current = fetched;
         const mergedMemory = applyProfileToMemory(fetched, prefsRef.current.memory);
-        await updatePrefs({ ...prefsRef.current, memory: mergedMemory });
+        await updatePrefs({
+          ...prefsRef.current,
+          memory: mergedMemory,
+          characterSetupDismissed: true,
+        });
         setArmoryError('');
         if (!opts?.silent) {
           setArmoryStatus(
             `Synced ${fetched.fullName} (Lv.${fetched.level} ${fetched.race || ''} ${fetched.charClass || ''})`
           );
         }
+        return true;
       } catch (err: any) {
         const msg = err?.message || 'Could not sync WoW: Forever Armory.';
         if (!opts?.silent) {
           setArmoryError(msg);
           setArmoryStatus(msg);
         }
+        return false;
       } finally {
         setSyncingArmory(false);
       }
@@ -251,7 +262,24 @@ function CompanionScreen() {
     setCharacterProfile(null);
     setApiKey('');
     setMessages([]);
+    setArmoryError('');
+    setArmoryStatus('');
+    await updatePrefs({ ...prefsRef.current, characterSetupDismissed: false });
     setSettingsOpen(false);
+  };
+
+  const handleCompleteCharacterSetup = async () => {
+    const cleanedName = setupCharName.trim();
+    const nextPrefs: AppPreferences = {
+      ...prefsRef.current,
+      memory: {
+        ...prefsRef.current.memory,
+        characterName: cleanedName,
+        region: setupRegion,
+        ruleset: setupRuleset,
+      },
+    };
+    await syncArmoryProfile(nextPrefs, { forceRefresh: true });
   };
 
   const openTalentCalculator = useCallback((card?: TalentCardData) => {
@@ -389,7 +417,7 @@ function CompanionScreen() {
             }}
           />
           <View style={styles.providerBadge}>
-            <Text style={styles.providerBadgeText}>WoW: Forever • Free 1-Tap Sign-In</Text>
+            <Text style={styles.providerBadgeText}>Step 1 of 2 • Free 1-Tap Sign-In</Text>
           </View>
           <Text style={styles.title}>WoW: Forever Companion</Text>
           <Text style={styles.subtitle}>
@@ -410,6 +438,123 @@ function CompanionScreen() {
             Your credentials stay encrypted on your device and connect directly to OpenRouter.
           </Text>
         </View>
+      </SafeAreaView>
+    );
+  }
+
+  const needsCharacterSetup = !characterProfile && !prefs.characterSetupDismissed;
+
+  if (needsCharacterSetup) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <ScrollView
+            contentContainerStyle={[styles.onboardingBox, { flexGrow: 1, justifyContent: 'center' }]}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Image
+              source={require('./assets/icon.png')}
+              style={{
+                width: 68,
+                height: 68,
+                borderRadius: 16,
+                borderWidth: 1.5,
+                borderColor: '#f5b041',
+                marginBottom: 4,
+              }}
+            />
+            <View style={styles.providerBadge}>
+              <Text style={styles.providerBadgeText}>Step 2 of 2 • Armory Sync</Text>
+            </View>
+            <Text style={styles.title}>Sync Your WoW: Forever Character</Text>
+            <Text style={styles.subtitle}>
+              Enter your character&apos;s First + Last name, region, and ruleset so the companion knows your class, gear, talents, professions, and Auction House.
+            </Text>
+
+            <Text style={styles.label}>Character Name (First Last)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g., Tamsin Oakhollow"
+              placeholderTextColor="#6c757d"
+              autoCapitalize="words"
+              value={setupCharName}
+              onChangeText={setSetupCharName}
+              returnKeyType="done"
+              onSubmitEditing={handleCompleteCharacterSetup}
+            />
+
+            <Text style={styles.label}>Region</Text>
+            <View style={styles.pillRowWrap}>
+              {FOREVER_REGIONS.map((reg) => {
+                const active = setupRegion === reg;
+                return (
+                  <TouchableOpacity
+                    key={reg}
+                    style={[styles.selectChip, active && styles.selectChipActive]}
+                    onPress={() => setSetupRegion(reg)}
+                  >
+                    <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>
+                      {reg}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.label}>Ruleset</Text>
+            <View style={styles.pillRowWrap}>
+              {FOREVER_RULESETS.map((rs) => {
+                const active = setupRuleset === rs;
+                return (
+                  <TouchableOpacity
+                    key={rs}
+                    style={[styles.selectChip, active && styles.selectChipActive]}
+                    onPress={() => setSetupRuleset(rs)}
+                  >
+                    <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>
+                      {rs}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {armoryError ? <Text style={styles.disconnectBtnText}>{armoryError}</Text> : null}
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              disabled={syncingArmory}
+              onPress={handleCompleteCharacterSetup}
+            >
+              <Text style={styles.primaryBtnText}>
+                {syncingArmory ? 'Syncing WoW: Forever Armory...' : 'Sync Character & Start'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.modalBtn, { marginTop: 4 }]}
+              disabled={syncingArmory}
+              onPress={() =>
+                updatePrefs({
+                  ...prefsRef.current,
+                  memory: {
+                    ...prefsRef.current.memory,
+                    region: setupRegion,
+                    ruleset: setupRuleset,
+                  },
+                  characterSetupDismissed: true,
+                })
+              }
+            >
+              <Text style={[styles.editBtn, { textAlign: 'center', paddingVertical: 4 }]}>
+                Skip for now (Under Lv. 10 / Set up later in Settings)
+              </Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     );
   }
