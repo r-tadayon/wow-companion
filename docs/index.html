@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WoW: Forever Companion — Docs &amp; Android Download</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <meta name="description" content="Official documentation, Android APK download, and setup guide for WoW: Forever Companion — live Armory, interactive talent calculator, AH scanner, and Classic+ map guide." />
+  <style>
+    :root {
+      --bg: #0e1117;
+      --surface: #161b24;
+      --surface-alt: #1d2432;
+      --border: #2a3447;
+      --gold: #f5b041;
+      --gold-dim: #7a5a20;
+      --cyan: #38bdf8;
+      --green: #4ade80;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #182133 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 28px 20px 64px; }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 12px;
+      padding-bottom: 20px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; color: var(--gold); font-size: 1.05rem; }
+    .nav-links { display: flex; gap: 16px; font-size: 0.92rem; }
+    .hero { padding: 40px 0 28px; }
+    .badge {
+      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--cyan); font-size: 0.8rem; font-weight: 700; margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 12px; font-size: clamp(1.9rem, 4vw, 2.6rem); line-height: 1.15; color: #fff; }
+    .lead { color: var(--muted); font-size: 1.05rem; max-width: 680px; margin: 0 0 24px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 12px 20px; border-radius: 10px; font-weight: 800; font-size: 0.95rem;
+      border: 1px solid transparent; transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .btn:hover { text-decoration: none; opacity: 0.92; transform: translateY(-1px); }
+    .btn-primary { background: var(--gold); color: #111317; }
+    .btn-secondary { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+    .version-note { margin-top: 10px; font-size: 0.85rem; color: var(--muted); }
+    h2 {
+      margin: 40px 0 14px; font-size: 1.35rem; color: var(--gold);
+      border-bottom: 1px solid var(--border); padding-bottom: 8px;
+    }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px; margin-top: 14px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px;
+    }
+    .card h3 { margin: 0 0 6px; font-size: 1rem; color: #fff; }
+    .card p { margin: 0; font-size: 0.92rem; color: var(--muted); }
+    ol.steps { padding-left: 20px; margin: 12px 0; }
+    ol.steps li { margin-bottom: 12px; }
+    .callout {
+      background: rgba(245, 176, 65, 0.08); border: 1px solid var(--gold-dim);
+      border-radius: 10px; padding: 14px 16px; margin: 16px 0; font-size: 0.92rem;
+    }
+    .callout strong { color: var(--gold); }
+    code {
+      background: var(--surface-alt); padding: 2px 6px; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em;
+      color: #e2e8f0;
+    }
+    details {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px 16px; margin-bottom: 10px;
+    }
+    summary { cursor: pointer; font-weight: 700; color: #fff; }
+    details p { margin: 8px 0 0; color: var(--muted); font-size: 0.93rem; }
+    footer {
+      margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border);
+      font-size: 0.84rem; color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="nav">
+      <div class="brand">
+        <img src="icon.png" alt="WoW: Forever Companion Icon" width="32" height="32" style="border-radius:8px;border:1px solid var(--gold-dim)" />
+        <span>WoW: Forever Companion</span>
+      </div>
+      <div class="nav-links">
+        <a href="#install">Install</a>
+        <a href="#setup">Setup Guide</a>
+        <a href="#faq">FAQ &amp; Privacy</a>
+        <a href="https://github.com/r-tadayon/wow-companion">GitHub</a>
+        <a href="https://github.com/r-tadayon/wow-companion/issues">Issues</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <span class="badge">Open Source • Android APK • Works Free</span>
+      <h1>Documentation &amp; Download</h1>
+      <p class="lead">
+        An unofficial mobile companion for <strong>World of Warcraft: Forever</strong> featuring live Armory sync,
+        a full interactive Talent Calculator, grounded Classic+ maps &amp; flight paths, and live Auction House pricing.
+      </p>
+      <div class="cta-row">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/r-tadayon/wow-companion/releases/latest">
+          Download Android APK
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/r-tadayon/wow-companion/releases">
+          All Releases
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/r-tadayon/wow-companion">
+          Source Code
+        </a>
+      </div>
+      <div id="version-note" class="version-note">
+        Requires Android 8.0+ • Latest release hosted on GitHub Releases
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>What's Included</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Live Armory &amp; Character Sheet</h3>
+          <p>Sync your First + Last name, region, and ruleset for paper-doll gear tooltips, combat stats, professions, and reputations.</p>
+        </div>
+        <div class="card">
+          <h3>Interactive Talent Calculator</h3>
+          <p>Preloads your current build, enforces every Classic+ tier &amp; prerequisite rule, copies <code>wowforevertalent.com</code> links, and iterates with chat.</p>
+        </div>
+        <div class="card">
+          <h3>Grounded Maps &amp; Travel</h3>
+          <p>Interactive <code>foreverwowmap.com</code> pins, visual Current Location picker, verified flight paths, 15,000+ NPCs, and phase-lock warnings.</p>
+        </div>
+        <div class="card">
+          <h3>Live Auction House &amp; Arbitrage</h3>
+          <p>Real-time region/ruleset/faction prices, inline price popovers, and deterministic multi-item bundle &amp; crafting margin math.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <h2>1. Download &amp; Install (Android)</h2>
+      <ol class="steps">
+        <li>Tap <strong>Download Android APK</strong> above (or open the <a href="https://github.com/r-tadayon/wow-companion/releases/latest">latest GitHub Release</a>) on your Android phone.</li>
+        <li>Open the downloaded <code>.apk</code> file from your notifications or Downloads folder.</li>
+        <li>If Android prompts you, enable <strong>Install unknown apps</strong> for your browser or Files app, then tap <strong>Install</strong>.</li>
+      </ol>
+      <div class="callout">
+        <strong>Play Protect notice:</strong> Because this beta is distributed directly via GitHub Releases rather than the Google Play Store, Android may show an <em>"Unrecognized developer"</em> prompt on first install. You can verify the file against the SHA-256 checksum on the release page and choose <strong>Install anyway</strong>.
+      </div>
+    </section>
+
+    <section id="setup">
+      <h2>2. First-Time Setup</h2>
+      <ol class="steps">
+        <li>
+          <strong>1-Tap Free Sign-In:</strong> Open the app and tap <strong>Sign in with OpenRouter</strong>.
+          You can sign in with your existing <strong>Google</strong> or <strong>Discord</strong> account and tap <strong>Authorize</strong>.
+          No API keys to copy or paste—you'll bounce straight back into the app with <strong>Free Auto (<code>openrouter/free</code>)</strong> ready to go at <strong>$0</strong>.
+        </li>
+        <li>
+          <strong>Sync Your Character:</strong> Tap <strong>Settings</strong> (top right), enter your WoW: Forever
+          <strong>First Last</strong> character name, choose your <strong>Region</strong> and <strong>Ruleset</strong>, and tap <strong>Save &amp; Sync Character</strong>.
+        </li>
+        <li>
+          <strong>Set Your Location (Optional):</strong> Tap the location bar under your portrait to pick your current zone or drop a pin on the map for instant nearest flight path &amp; town service lookups.
+        </li>
+      </ol>
+    </section>
+
+    <section id="faq">
+      <h2>FAQ &amp; Privacy</h2>
+      <details>
+        <summary>Does this cost money to use?</summary>
+        <p>No. The app is free and open source (MIT). New OpenRouter accounts include free tool-calling models via <code>Free Auto (openrouter/free)</code> with $0 balance. If you later want faster or deeper models (like Gemini Flash/Pro or Claude), you can optionally add credits directly in your OpenRouter account.</p>
+      </details>
+      <details>
+        <summary>Why does it ask me to sign in with OpenRouter?</summary>
+        <p>AI models require an account to run requests. OpenRouter lets you connect in one tap using Google or Discord so you never have to create or paste developer API keys, and every player gets their own free quota without the app creator paying everyone's AI bill.</p>
+      </details>
+      <details>
+        <summary>Is my sign-in safe? What data leaves my phone?</summary>
+        <p>Yes. Sign-in uses standard OAuth 2.0 PKCE—your session key is stored encrypted in Android Keystore on your phone and only sent directly to <code>openrouter.ai</code>. Our Armory proxy Worker only fetches public Blizzard WoW: Forever character data and talent layouts; it never sees your chat messages or OpenRouter key.</p>
+      </details>
+      <details>
+        <summary>Why isn't my character showing up in Armory Sync?</summary>
+        <p>Blizzard's WoW: Forever Armory only indexes characters starting at <strong>Level 10</strong>, and updates ~20–40 minutes after you log out. Make sure you enter both your First and Last name (e.g. <code>Tamsin Oakhollow</code>) and the right region.</p>
+      </details>
+      <details>
+        <summary>How do I get app updates?</summary>
+        <p>The app automatically checks GitHub Releases and shows a small banner at the top when a newer APK is available—just tap it to download and install right over your existing version without losing your saved character or sign-in.</p>
+      </details>
+    </section>
+
+    <footer>
+      <p>
+        <strong>Legal Disclaimer:</strong> WoW: Forever Companion is an unofficial, free, non-commercial fan project and is not affiliated with or endorsed by Blizzard Entertainment, Inc. World of Warcraft and Battle.net are trademarks of Blizzard Entertainment, Inc.
+      </p>
+      <p>
+        <strong>Community Data Credits:</strong>
+        <a href="https://foreverwowmap.com/">foreverwowmap.com</a> •
+        <a href="https://wowforevertalent.com/">wowforevertalent.com</a> •
+        <a href="https://umbralmarket.com/forever">Umbral Market</a> •
+        <a href="https://bootybaybroker.com/">BootyBayBroker</a> •
+        <a href="https://www.wowhead.com/classic">Wowhead</a>
+      </p>
+      <p>MIT License © 2026 Ramin Tadayon • <a href="https://github.com/r-tadayon/wow-companion">github.com/r-tadayon/wow-companion</a></p>
+    </footer>
+  </div>
+
+  <script>
+    fetch('https://api.github.com/repos/r-tadayon/wow-companion/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        if (!rel || !rel.tag_name) return;
+        var assets = Array.isArray(rel.assets) ? rel.assets : [];
+        var apk = assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
+        var btn = document.getElementById('download-btn');
+        var note = document.getElementById('version-note');
+        if (apk && apk.browser_download_url) {
+          btn.href = apk.browser_download_url;
+          btn.textContent = 'Download Android APK (' + rel.tag_name + ')';
+        }
+        if (note) {
+          note.textContent = 'Latest release: ' + rel.tag_name + ' • Requires Android 8.0+';
+        }
+      })
+      .catch(function () {});
+  </script>
+</body>
+</html>

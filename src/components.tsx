@@ -249,21 +249,24 @@ export function ExpandedMapModal({ map, onClose }: { map: MapCardData | null; on
   );
 }
 export function ModelPickerModal({
-  visible, models, selectedModel, onSelect, onClose,
+  visible, models, selectedModel, onSelect, onOpenCredits, onClose,
 }: {
   visible: boolean; models: ModelOption[]; selectedModel: string;
-  onSelect: (id: string) => void; onClose: () => void;
+  onSelect: (id: string) => void; onOpenCredits?: () => void; onClose: () => void;
 }) {
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.modalHeader}>
-          <Text style={styles.title}>Your Google Gemini Models</Text>
+          <Text style={styles.title}>Select AI Model</Text>
           <TouchableOpacity style={styles.modalBtn} onPress={onClose}>
             <Text style={styles.editBtn}>Done</Text>
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
+          <Text style={styles.subtitle}>
+            &quot;Free&quot; models work with a $0 OpenRouter balance. &quot;Credits&quot; models use your OpenRouter credit balance for faster or deeper responses.
+          </Text>
           {models.map((opt) => {
             const active = opt.id === selectedModel;
             return (
@@ -280,6 +283,11 @@ export function ModelPickerModal({
               </TouchableOpacity>
             );
           })}
+          {onOpenCredits ? (
+            <TouchableOpacity style={styles.linkBtn} onPress={onOpenCredits}>
+              <Text style={styles.linkBtnText}>Manage OpenRouter Credits ↗</Text>
+            </TouchableOpacity>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -294,6 +302,7 @@ export function SettingsModal({
   armoryStatus,
   onSaveMemory,
   onSyncArmory,
+  onOpenCredits,
   onDisconnect,
   onClose,
 }: {
@@ -308,6 +317,7 @@ export function SettingsModal({
     region: string,
     ruleset: string
   ) => Promise<void>;
+  onOpenCredits?: () => void;
   onDisconnect: () => void;
   onClose: () => void;
 }) {
@@ -337,15 +347,22 @@ export function SettingsModal({
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={styles.setupContainer}>
-          <Text style={styles.label}>Google Account Connection (Encrypted on Device)</Text>
+          <Text style={styles.label}>AI Account Connection (Encrypted on Device)</Text>
           <View style={styles.connectedBox}>
-            <View>
-              <Text style={styles.cardTitle}>Google AI Studio (Gemini)</Text>
-              <Text style={styles.modalSub}>Key: {maskedKey}</Text>
+            <View style={styles.flex}>
+              <Text style={styles.cardTitle}>OpenRouter (Signed In)</Text>
+              <Text style={styles.modalSub}>Session Key: {maskedKey}</Text>
             </View>
-            <TouchableOpacity style={styles.disconnectBtn} onPress={onDisconnect}>
-              <Text style={styles.disconnectBtnText}>Disconnect</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {onOpenCredits ? (
+                <TouchableOpacity style={styles.modalBtn} onPress={onOpenCredits}>
+                  <Text style={styles.editBtn}>Credits ↗</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity style={styles.disconnectBtn} onPress={onDisconnect}>
+                <Text style={styles.disconnectBtnText}>Sign Out</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={styles.sectionCard}>

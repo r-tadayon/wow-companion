@@ -6,6 +6,51 @@ interface Env {
 }
 
 const VALID_REGIONS = new Set(['us', 'eu', 'kr', 'tw']);
+const VALID_CLASSES = new Set([
+  'druid',
+  'hunter',
+  'mage',
+  'paladin',
+  'priest',
+  'rogue',
+  'shaman',
+  'warlock',
+  'warrior',
+]);
+
+// Lightweight per-isolate sliding-window rate limiter to protect Battle.net & Worker quotas
+const IP_RATE_WINDOW_MS = 60_000;
+const IP_RATE_MAX_REQ = 45;
+const REFRESH_COOLDOWN_MS = 90_000;
+const ipHits = new Map<string, { count: number; windowStart: number }>();
+
+function checkIpRateLimit(request: Request): boolean {
+  const ip =
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
+  const now = Date.now();
+  const entry = ipHits.get(ip);
+  if (!entry || now - entry.windowStart >= IP_RATE_WINDOW_MS) {
+    if (ipHits.size > 2000) ipHits.clear();
+    ipHits.set(ip, { count: 1, windowStart: now });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= IP_RATE_MAX_REQ;
+}
+
+function resolveAllowedOAuthRedirect(rawTarget: string | null): string | null {
+  if (!rawTarget) return 'wow-companion://oauth-callback';
+  const trimmed = rawTarget.trim();
+  if (/^wow-companion:\/\/[a-zA-Z0-9._/-]*$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^exp:\/\/[0-9a-zA-Z.:_-]+(?:\/--\/[a-zA-Z0-9._/-]*)?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
 
 const REGION_LOCALES: Record<string, string> = {
   us: 'en_US',
@@ -624,6 +669,9 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
+    if (request.method !== 'GET') {
+      return jsonResponse({ error: 'Method not allowed. Only GET requests are supported.' }, 405);
+    }
 
     const url = new URL(request.url);
 
@@ -631,15 +679,53 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'wow-forever-armory-proxy',
-        version: 4,
+        version: 5,
         usage: '/character?region=us&name=Firstname+Surname | /talents?class=druid',
       });
     }
 
+    // Stateless HTTPS-to-App OAuth callback bounce for OpenRouter PKCE on Android/iOS.
+    // The PKCE code_verifier never leaves the user's device, and redirect targets are strictly whitelisted.
+    if (url.pathname === '/oauth/openrouter/callback') {
+      const code = (url.searchParams.get('code') || '').trim();
+      const target = resolveAllowedOAuthRedirect(url.searchParams.get('target'));
+      if (!target) {
+        return jsonResponse({ error: 'Disallowed OAuth redirect target.' }, 400);
+      }
+      if (!code || !/^[a-zA-Z0-9._~-]{4,512}$/.test(code)) {
+        return jsonResponse({ error: 'Missing or invalid authorization code.' }, 400);
+      }
+      const sep = target.includes('?') ? '&' : '?';
+      const deepLink = `${target}${sep}code=${encodeURIComponent(code)}`;
+      return new Response(
+        `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Returning to WoW: Forever Companion</title><meta http-equiv="refresh" content="0;url=${deepLink}"></head><body style="background:#111317;color:#f5b041;font-family:sans-serif;text-align:center;padding:40px"><h2>Signing into WoW: Forever Companion...</h2><p><a href="${deepLink}" style="display:inline-block;margin-top:16px;padding:12px 20px;background:#f5b041;color:#111317;border-radius:8px;text-decoration:none;font-weight:700">Return to App</a></p></body></html>`,
+        {
+          status: 302,
+          headers: {
+            Location: deepLink,
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+          },
+        }
+      );
+    }
+
+    if (!checkIpRateLimit(request)) {
+      return jsonResponse(
+        { error: 'Rate limit exceeded. Please wait a moment before retrying.' },
+        429,
+        { 'Retry-After': '60' }
+      );
+    }
+
     if (url.pathname === '/talents') {
-      const charClass = (url.searchParams.get('class') || '').trim();
-      if (!charClass) {
-        return jsonResponse({ error: 'Missing ?class= parameter (e.g. druid, warrior, mage).' }, 400);
+      const charClass = (url.searchParams.get('class') || '').trim().toLowerCase();
+      if (!charClass || !VALID_CLASSES.has(charClass)) {
+        return jsonResponse(
+          { error: 'Invalid or missing ?class= parameter (druid, hunter, mage, paladin, priest, rogue, shaman, warlock, warrior).' },
+          400
+        );
       }
       const layout = await fetchForeverClassTalentLayout(charClass, ctx);
       if (!layout) {
@@ -687,9 +773,14 @@ export default {
     const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
     const edgeCache = caches.default;
 
-    if (!forceRefresh) {
-      const cached = await edgeCache.match(cacheKey);
-      if (cached) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) {
+      if (!forceRefresh) {
+        return cached;
+      }
+      // Enforce minimum cooldown between forced refreshes to protect Battle.net API quotas
+      const cachedAt = Number(cached.headers.get('X-Cached-At') || 0);
+      if (cachedAt > 0 && Date.now() - cachedAt < REFRESH_COOLDOWN_MS) {
         return cached;
       }
     }
@@ -799,6 +890,7 @@ export default {
 
       const response = jsonResponse(payload, 200, {
         'Cache-Control': `public, max-age=${cacheTtl}`,
+        'X-Cached-At': String(Date.now()),
       });
       ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
       return response;

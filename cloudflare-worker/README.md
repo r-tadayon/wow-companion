@@ -25,7 +25,8 @@ npx wrangler secret put PROXY_API_KEY
 2. Paste it into `DEFAULT_ARMORY_PROXY_URL` in `src/armory.ts` (or set `EXPO_PUBLIC_ARMORY_PROXY_URL` in `.env`).
 3. End users never see a proxy URL or API key—they simply enter their **Character Name (First Last)**, **Region**, and **Ruleset** in Settings.
 
-## Notes on Blizzard's WoW: Forever API
+## Notes on Blizzard's WoW: Forever API & Security
 - WoW: Forever is realmless; characters are looked up globally per region by `firstname-surname`.
 - Characters appear in Blizzard's Armory starting at **Level 10** and update **after logging out** (~20–40 min refresh window).
-- Responses are cached at Cloudflare's edge for 10 minutes (pass `&refresh=1` or tap **↻ Refresh** in the app's Character Sheet to bypass cache).
+- Responses are cached at Cloudflare's edge for 10 minutes with a 90-second cooldown on forced refreshes (`&refresh=1`) and per-IP rate limiting to protect Battle.net API quotas.
+- Also provides a stateless, strictly whitelisted `/oauth/openrouter/callback` HTTPS-to-app redirect bounce for OpenRouter PKCE mobile sign-in (the PKCE `code_verifier` and resulting OpenRouter key never leave the user's phone).

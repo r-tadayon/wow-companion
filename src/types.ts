@@ -5,7 +5,9 @@ export type ModelOption = {
   label: string;
   badge: string;
   description: string;
+  isFree?: boolean;
   supportsMax?: boolean;
+  supportsReasoning?: boolean;
 };
 
 export type CharacterMemory = {

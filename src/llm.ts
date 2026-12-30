@@ -1,3 +1,4 @@
+import { isFreeModelId, OPENROUTER_APP_TITLE, OPENROUTER_APP_URL } from './auth';
 import { buildSystemPrompt, executeToolCall, GEMINI_TOOLS } from './tools';
 import { verifyForeverPin } from './travel';
 import {
@@ -12,30 +13,65 @@ import {
 } from './types';
 import { prefetchEntitiesInText } from './wowdb';
 
-function buildGeminiThinking(modelId: string, effort: EffortLevel) {
-  if (modelId === 'gemini-3.5-flash-lite') {
-    return { thinkingLevel: effort === 'low' ? 'minimal' : effort === 'medium' ? 'medium' : 'high' };
+const OPENROUTER_CHAT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
+const LLM_TIMEOUT_MS = 45000;
+
+function convertSchemaTypes(node: any): any {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(convertSchemaTypes);
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toLowerCase();
+    } else {
+      out[k] = convertSchemaTypes(v);
+    }
   }
-  if (modelId === 'gemini-4-hydrogen') {
-    return { thinkingLevel: effort === 'max' ? 'xhigh' : effort };
-  }
-  return { thinkingLevel: effort === 'max' ? 'high' : effort };
+  return out;
 }
 
-const GEMINI_TIMEOUT_MS = 45000;
+const OPENROUTER_TOOLS = (GEMINI_TOOLS[0]?.functionDeclarations || []).map((decl: any) => ({
+  type: 'function',
+  function: {
+    name: decl.name,
+    description: decl.description,
+    parameters: convertSchemaTypes(decl.parameters),
+  },
+}));
 
-function isTransientGeminiError(status: number, data: any): boolean {
+function buildOpenRouterReasoning(
+  prefs: AppPreferences
+): { effort: string; exclude: boolean } | undefined {
+  const modelMeta = prefs.availableModels.find((m) => m.id === prefs.modelId);
+  if (isFreeModelId(prefs.modelId) && !modelMeta?.supportsReasoning) {
+    return undefined;
+  }
+  if (!modelMeta?.supportsReasoning && prefs.effort === 'low') {
+    return undefined;
+  }
+  const effortMap: Record<EffortLevel, string> = {
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    max: 'xhigh',
+  };
+  return {
+    effort: effortMap[prefs.effort] || 'low',
+    exclude: true,
+  };
+}
+
+function isTransientOpenRouterError(status: number, data: any): boolean {
   if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
     return true;
   }
   const msg = String(data?.error?.message || '').toLowerCase();
-  const code = String(data?.error?.status || '').toUpperCase();
   return (
-    code === 'UNAVAILABLE' ||
-    code === 'RESOURCE_EXHAUSTED' ||
-    msg.includes('high demand') ||
+    msg.includes('rate limit') ||
+    msg.includes('temporarily') ||
     msg.includes('overloaded') ||
-    msg.includes('temporarily unavailable')
+    msg.includes('high demand') ||
+    msg.includes('provider returned error')
   );
 }
 
@@ -43,24 +79,29 @@ async function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function postGeminiWithRetry(
-  endpoint: string,
+async function postOpenRouterWithRetry(
   apiKey: string,
   payload: Record<string, any>,
   maxRetries = 2
 ): Promise<{ status: number; data: any }> {
   let lastStatus = 0;
   let lastData: any = null;
+  let activePayload = payload;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), LLM_TIMEOUT_MS) : null;
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(OPENROUTER_CHAT_ENDPOINT, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify(payload),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': OPENROUTER_APP_URL,
+          'X-Title': OPENROUTER_APP_TITLE,
+        },
+        body: JSON.stringify(activePayload),
         ...(controller ? { signal: controller.signal } : {}),
       });
       lastStatus = res.status;
@@ -71,8 +112,21 @@ async function postGeminiWithRetry(
       if (!lastData?.error && res.ok) {
         return { status: res.status, data: lastData };
       }
-      if (attempt < maxRetries && isTransientGeminiError(res.status, lastData)) {
-        await sleepMs(1500 * (attempt + 1));
+
+      // If a model rejects the optional reasoning parameter with 400, strip it and retry once immediately
+      const errMsg = String(lastData?.error?.message || '').toLowerCase();
+      if (
+        res.status === 400 &&
+        activePayload.reasoning &&
+        (errMsg.includes('reasoning') || errMsg.includes('effort') || errMsg.includes('unsupported'))
+      ) {
+        const { reasoning: _omit, ...rest } = activePayload;
+        activePayload = rest;
+        continue;
+      }
+
+      if (attempt < maxRetries && isTransientOpenRouterError(res.status, lastData)) {
+        await sleepMs(1400 * (attempt + 1));
         continue;
       }
       return { status: res.status, data: lastData };
@@ -82,12 +136,12 @@ async function postGeminiWithRetry(
       lastData = {
         error: {
           message: aborted
-            ? 'Request timed out while waiting for Google Gemini.'
-            : String(err?.message || 'Network error calling Google Gemini.'),
+            ? 'Request timed out while waiting for OpenRouter.'
+            : String(err?.message || 'Network error calling OpenRouter.'),
         },
       };
       if (attempt < maxRetries) {
-        await sleepMs(1500 * (attempt + 1));
+        await sleepMs(1400 * (attempt + 1));
         continue;
       }
       return { status: lastStatus, data: lastData };
@@ -150,10 +204,15 @@ function buildFallbackAck(userPrompt: string): string {
 export async function generateQuickAck(
   apiKey: string,
   userPrompt: string,
-  context?: { spec?: string; charClass?: string }
+  context?: { spec?: string; charClass?: string; modelId?: string }
 ): Promise<string> {
   const cleaned = userPrompt.trim();
   if (!cleaned) return pickGenericAck();
+
+  // Preserve daily free-tier request quotas on :free / openrouter/free models by replying instantly locally!
+  if (isFreeModelId(context?.modelId || 'openrouter/free')) {
+    return buildFallbackAck(cleaned);
+  }
 
   // ~35% of the time, reply immediately with a natural generic ack for conversational variety
   if (Math.random() < 0.35) {
@@ -165,48 +224,41 @@ export async function generateQuickAck(
 
   try {
     const roleHint = [context?.spec, context?.charClass].filter(Boolean).join(' ');
-    const endpoint =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
-    const res = await fetch(endpoint, {
+    const res = await fetch(OPENROUTER_CHAT_ENDPOINT, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': OPENROUTER_APP_URL,
+        'X-Title': OPENROUTER_APP_TITLE,
+      },
       body: JSON.stringify({
-        contents: [
+        model: context?.modelId || 'google/gemini-2.5-flash-lite',
+        messages: [
           {
             role: 'user',
-            parts: [
-              {
-                text:
-                  `You are a friendly World of Warcraft: Forever companion talking to a player${roleHint ? ` (${roleHint})` : ''}.\n` +
-                  `The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
-                  'Write ONE short, casual, natural sentence (6-18 words) like a helpful guildmate letting them know you are on it and need a moment to put together a solid answer.\n' +
-                  'Vary your phrasing naturally — do NOT always repeat their question as "<topic>? Sure!". Mix styles like:\n' +
-                  '- "On it — let me check those stat priorities for you, one sec!"\n' +
-                  '- "Let me look up those fishing drops for you, hang tight."\n' +
-                  '- "I\'ll check the AH and crunch those numbers — give me a moment."\n' +
-                  '- "Good question, let me pull that up for you real quick."\n' +
-                  '- "Sure thing, I\'ll get right on that!"\n' +
-                  'STRICT RULES: NEVER mention any zone, city, or location the player did not ask about. NEVER use tech jargon like "database", "live data", "API", or "sources". Do NOT answer the question yet. No markdown, quotes, or bullet points.',
-              },
-            ],
+            content:
+              `You are a friendly World of Warcraft: Forever companion talking to a player${roleHint ? ` (${roleHint})` : ''}.\n` +
+              `The player just asked:\n"${cleaned.slice(0, 260)}"\n` +
+              'Write ONE short, casual, natural sentence (6-18 words) like a helpful guildmate letting them know you are on it and need a moment to put together a solid answer.\n' +
+              'Vary your phrasing naturally — do NOT always repeat their question as "<topic>? Sure!". Mix styles like:\n' +
+              '- "On it — let me check those stat priorities for you, one sec!"\n' +
+              '- "Let me look up those fishing drops for you, hang tight."\n' +
+              '- "I\'ll check the AH and crunch those numbers — give me a moment."\n' +
+              '- "Good question, let me pull that up for you real quick."\n' +
+              '- "Sure thing, I\'ll get right on that!"\n' +
+              'STRICT RULES: NEVER mention any zone, city, or location the player did not ask about. NEVER use tech jargon like "database", "live data", "API", or "sources". Do NOT answer the question yet. No markdown, quotes, or bullet points.',
           },
         ],
-        generationConfig: {
-          thinkingConfig: { thinkingLevel: 'minimal' },
-          maxOutputTokens: 60,
-          temperature: 0.75,
-        },
+        max_tokens: 60,
+        temperature: 0.75,
       }),
       ...(controller ? { signal: controller.signal } : {}),
     });
 
     if (!res.ok) return buildFallbackAck(cleaned);
     const data = await res.json().catch(() => null);
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts
-      .filter((p: any) => p.text && !p.thought)
-      .map((p: any) => p.text)
-      .join('')
+    const text = String(data?.choices?.[0]?.message?.content || '')
       .replace(/^["']|["']$/g, '')
       .trim();
 
@@ -275,6 +327,54 @@ function describeToolProgress(
   }
 }
 
+function formatOpenRouterError(status: number, data: any, modelId: string): string {
+  const rawMsg = String(data?.error?.message || `HTTP ${status}`);
+  if (status === 402 || /insufficient credits|payment required|more credits/i.test(rawMsg)) {
+    return (
+      `This model (${modelId}) requires OpenRouter credits.\n\n` +
+      'Tap the model picker below and switch to **Free Auto** (`openrouter/free`) to chat for free, or add credits in your OpenRouter account.'
+    );
+  }
+  if (status === 401 || /invalid.*key|unauthorized|revoked/i.test(rawMsg)) {
+    return (
+      'Your OpenRouter sign-in has expired or been revoked. Open **Settings → Disconnect** and tap **Sign in with OpenRouter** again.'
+    );
+  }
+  if (status === 429) {
+    return isFreeModelId(modelId)
+      ? `OpenRouter free tier is temporarily busy or at its daily limit (${rawMsg}). Wait a moment and retry, or pick another model.`
+      : `OpenRouter rate limit reached (${rawMsg}). Wait a moment and tap Send to retry.`;
+  }
+  const hint =
+    isTransientOpenRouterError(status, data)
+      ? '\n\n(Temporary provider hiccup after retrying — tap Send to try again or switch models below.)'
+      : '';
+  return `OpenRouter Error: ${rawMsg}${hint}`;
+}
+
+function parseToolArgs(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function extractMessageText(content: any): string {
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((p) => p && (p.type === 'text' || typeof p.text === 'string'))
+      .map((p) => String(p.text || ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
 export async function runAgentTurn(
   apiKey: string,
   prefs: AppPreferences,
@@ -297,55 +397,70 @@ export async function runAgentTurn(
   const toolVerifiedMapTags = new Set<string>();
   let finalReply = '';
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${activePrefs.modelId}:generateContent`;
-  // Exclude lightweight acknowledgement bubbles from LLM conversation history
-  const contents: any[] = history
-    .filter((m) => !m.isAck)
-    .map((m) => ({
-      role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: m.llmPromptText || m.text }],
-    }));
+  const buildMessages = () => [
+    {
+      role: 'system',
+      content: buildSystemPrompt(activePrefs.memory, characterProfile),
+    },
+    ...history
+      .filter((m) => !m.isAck)
+      .map((m) => ({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: m.llmPromptText || m.text,
+      })),
+  ];
+
+  const messages: any[] = buildMessages();
+  const reasoning = buildOpenRouterReasoning(activePrefs);
   const MAX_TOOL_STEPS = 10;
   let hadApiError = false;
+
   for (let step = 0; step < MAX_TOOL_STEPS; step++) {
     if (step === 0) {
       onProgress?.('Thinking it through...');
     }
-    const { status, data } = await postGeminiWithRetry(endpoint, apiKey, {
-      systemInstruction: {
-        parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
-      },
-      contents,
-      tools: GEMINI_TOOLS,
-      generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
+    // Keep system prompt fresh if character memory was updated during a tool call
+    messages[0] = {
+      role: 'system',
+      content: buildSystemPrompt(activePrefs.memory, characterProfile),
+    };
+
+    const { status, data } = await postOpenRouterWithRetry(apiKey, {
+      model: activePrefs.modelId,
+      messages,
+      tools: OPENROUTER_TOOLS,
+      tool_choice: 'auto',
+      ...(reasoning ? { reasoning } : {}),
     });
 
-    if (data?.error) {
+    if (data?.error || status >= 400) {
       hadApiError = true;
-      const hint =
-        isTransientGeminiError(status, data) && activePrefs.modelId !== 'gemini-3.5-flash-lite'
-          ? '\n\n(Google returned a temporary high-demand spike after retrying. Tap Send to retry or switch to Gemini 3.5 Flash-Lite.)'
-          : '';
-      finalReply = `Google Gemini Error: ${data.error.message}${hint}`;
+      finalReply = formatOpenRouterError(status, data, activePrefs.modelId);
       break;
     }
 
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const fnCalls = parts.filter((p: any) => p.functionCall);
+    const choiceMsg = data?.choices?.[0]?.message;
+    const toolCalls: any[] = Array.isArray(choiceMsg?.tool_calls) ? choiceMsg.tool_calls : [];
 
-    if (fnCalls.length === 0) {
-      finalReply = parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join('').trim();
+    if (toolCalls.length === 0) {
+      finalReply = extractMessageText(choiceMsg?.content);
       break;
     }
 
-    contents.push({ role: 'model', parts });
-    const fnResponseParts: any[] = [];
-    for (const fnPart of fnCalls) {
-      const { name, args } = fnPart.functionCall;
-      onProgress?.(describeToolProgress(name, args || {}, activePrefs.memory, characterProfile));
+    messages.push({
+      role: 'assistant',
+      content: choiceMsg?.content ?? null,
+      tool_calls: toolCalls,
+    });
+
+    for (const tc of toolCalls) {
+      const fnName = String(tc?.function?.name || '');
+      const fnArgs = parseToolArgs(tc?.function?.arguments);
+      onProgress?.(describeToolProgress(fnName, fnArgs, activePrefs.memory, characterProfile));
+
       const result = await executeToolCall(
-        name,
-        args || {},
+        fnName,
+        fnArgs,
         activePrefs.memory,
         characterProfile
       );
@@ -362,43 +477,42 @@ export async function runAgentTurn(
       if (result.talentCard) attachedTalent = result.talentCard;
       if (result.gearCard) attachedGear = result.gearCard;
       if (result.auctionCard) attachedAuction = result.auctionCard;
-      // Record any verified [[map:...]] tags returned inside toolOutput
+
       try {
         const outJson = JSON.stringify(result.toolOutput || {});
         for (const tm of outJson.matchAll(/\[\[map:(\d+)\|([\d.]+)\|([\d.]+)\|/g)) {
           toolVerifiedMapTags.add(`${Number(tm[1])}|${Number(tm[2])}|${Number(tm[3])}`);
         }
       } catch {}
-      fnResponseParts.push({ functionResponse: { name, response: result.toolOutput } });
+
+      messages.push({
+        role: 'tool',
+        tool_call_id: String(tc?.id || `call_${step}_${fnName}`),
+        content: JSON.stringify(result.toolOutput),
+      });
     }
-    contents.push({ role: 'user', parts: fnResponseParts });
+
     onProgress?.('Analyzing verified data...');
   }
 
   // If the model exhausted tool steps without emitting a final text answer, force one final synthesis call without tools
   if (!finalReply && !hadApiError) {
     onProgress?.('Putting together your answer...');
-    contents.push({
+    messages[0] = {
+      role: 'system',
+      content: buildSystemPrompt(activePrefs.memory, characterProfile),
+    };
+    messages.push({
       role: 'user',
-      parts: [
-        {
-          text: 'Stop calling tools and write your complete, clear final answer to the user now based strictly on the verified tool results above.',
-        },
-      ],
+      content:
+        'Stop calling tools and write your complete, clear final answer to the user now based strictly on the verified tool results above.',
     });
-    const { data: synthData } = await postGeminiWithRetry(endpoint, apiKey, {
-      systemInstruction: {
-        parts: [{ text: buildSystemPrompt(activePrefs.memory, characterProfile) }],
-      },
-      contents,
-      generationConfig: { thinkingConfig: buildGeminiThinking(activePrefs.modelId, activePrefs.effort) },
+    const { data: synthData } = await postOpenRouterWithRetry(apiKey, {
+      model: activePrefs.modelId,
+      messages,
+      ...(reasoning ? { reasoning } : {}),
     });
-    const synthParts = synthData?.candidates?.[0]?.content?.parts || [];
-    finalReply = synthParts
-      .filter((p: any) => p.text && !p.thought)
-      .map((p: any) => p.text)
-      .join('')
-      .trim();
+    finalReply = extractMessageText(synthData?.choices?.[0]?.message?.content);
   }
 
   if (!finalReply && attachedMap) {
@@ -436,7 +550,6 @@ export async function runAgentTurn(
               next: `[[map:${check.uimapId}|${check.x}|${check.y}|${check.zone}|${check.label}]]`,
             };
           }
-          // Not returned by any tool and not matched to a live NPC/FP/POI — strip guessed coordinates
           return { full, next: zone };
         } catch {}
         return { full, next: zone };

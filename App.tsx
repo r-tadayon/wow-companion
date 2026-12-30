@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Image, KeyboardAvoidingView, Platform, ScrollView,
+  ActivityIndicator, Image, KeyboardAvoidingView, Linking, Platform, ScrollView,
   Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -13,9 +13,15 @@ import {
   saveCachedCharacterProfile,
 } from './src/armory';
 import {
-  clearStoredApiKey, DEFAULT_GEMINI_MODELS, DEFAULT_PREFS,
-  loadPreferences, loadStoredApiKey, openGoogleAIStudio,
-  savePreferences, saveStoredApiKey, verifyAndFetchGoogleModels,
+  clearStoredApiKey,
+  DEFAULT_OPENROUTER_MODELS,
+  DEFAULT_PREFS,
+  discoverOpenRouterModels,
+  loadPreferences,
+  loadStoredApiKey,
+  openOpenRouterCreditsPage,
+  savePreferences,
+  signInWithOpenRouter,
 } from './src/auth';
 import { CharacterSheetModal } from './src/characterSheet';
 import {
@@ -32,6 +38,7 @@ import {
   AppPreferences, CharacterMemory, CharacterProfile, ChatMessage,
   EffortLevel, EntityRef, GearLoadoutCardData, MapCardData, TalentCardData, TalentTree,
 } from './src/types';
+import { checkForAppUpdate, UpdateInfo } from './src/updateCheck';
 
 function formatHeaderTitle(m: CharacterMemory, p: CharacterProfile | null): string {
   if (p?.fullName) return p.fullName;
@@ -63,7 +70,6 @@ function formatHeaderSub(m: CharacterMemory, p: CharacterProfile | null): string
 function CompanionScreen() {
   const [authLoaded, setAuthLoaded] = useState(false);
   const [apiKey, setApiKey] = useState('');
-  const [keyDraft, setKeyDraft] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [authError, setAuthError] = useState('');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
@@ -89,6 +95,7 @@ function CompanionScreen() {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const prefsRef = useRef<AppPreferences>(DEFAULT_PREFS);
@@ -184,6 +191,28 @@ function CompanionScreen() {
       }
       setAuthLoaded(true);
 
+      if (storedKey) {
+        discoverOpenRouterModels(storedKey)
+          .then(({ models }) => {
+            if (models.length > 0) {
+              const current = prefsRef.current;
+              const stillValid = models.some((m) => m.id === current.modelId);
+              updatePrefs({
+                ...current,
+                modelId: stillValid ? current.modelId : models[0].id,
+                availableModels: models,
+              });
+            }
+          })
+          .catch(() => {});
+      }
+
+      checkForAppUpdate()
+        .then((info) => {
+          if (info) setUpdateInfo(info);
+        })
+        .catch(() => {});
+
       if (
         getArmoryProxyUrl() &&
         storedPrefs.memory.characterName?.trim() &&
@@ -192,24 +221,25 @@ function CompanionScreen() {
         syncArmoryProfile(storedPrefs, { silent: true });
       }
     })();
-  }, [syncArmoryProfile]);
+  }, [syncArmoryProfile, updatePrefs]);
 
-  const handleConnectGoogle = async () => {
-    const cleaned = keyDraft.trim();
-    if (!cleaned || verifying) return;
+  const handleSignInOpenRouter = async () => {
+    if (verifying) return;
     setVerifying(true);
     setAuthError('');
     try {
-      const models = await verifyAndFetchGoogleModels(cleaned);
-      await saveStoredApiKey(cleaned);
-      const validModel = models.some((m) => m.id === prefs.modelId)
-        ? prefs.modelId
+      const { apiKey: freshKey, models, defaultModelId } = await signInWithOpenRouter();
+      setApiKey(freshKey);
+      const nextModel = models.some((m) => m.id === defaultModelId)
+        ? defaultModelId
         : models[0].id;
-      setApiKey(cleaned);
-      setKeyDraft('');
-      await updatePrefs({ ...prefs, modelId: validModel, availableModels: models });
+      await updatePrefs({
+        ...prefsRef.current,
+        modelId: nextModel,
+        availableModels: models,
+      });
     } catch (err: any) {
-      setAuthError(err?.message || 'Could not verify your Google AI Studio key.');
+      setAuthError(err?.message || 'Could not complete OpenRouter sign-in. Please try again.');
     } finally {
       setVerifying(false);
     }
@@ -220,7 +250,6 @@ function CompanionScreen() {
     await saveCachedCharacterProfile(null);
     setCharacterProfile(null);
     setApiKey('');
-    setKeyDraft('');
     setMessages([]);
     setSettingsOpen(false);
   };
@@ -271,6 +300,7 @@ function CompanionScreen() {
     generateQuickAck(apiKey, prompt, {
       spec: profileRef.current?.spec || prefsRef.current.memory.spec,
       charClass: profileRef.current?.charClass || prefsRef.current.memory.charClass,
+      modelId: prefsRef.current.modelId,
     })
       .then((ackText) => {
         if (turnFinished || !ackText) return;
@@ -347,46 +377,45 @@ function CompanionScreen() {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <View style={styles.onboardingBox}>
-          <View style={styles.providerBadge}>
-            <Text style={styles.providerBadgeText}>Provider: Google Gemini (AI Studio)</Text>
-          </View>
-          <Text style={styles.title}>Connect Your Google Account</Text>
-          <Text style={styles.subtitle}>
-            1. Tap below to sign into Google AI Studio and copy your key.{'\n'}
-            2. Paste it once—we verify your Google tier models and store it encrypted on your phone.
-          </Text>
-          <TouchableOpacity style={styles.modalBtn} onPress={openGoogleAIStudio}>
-            <Text style={[styles.editBtn, { textAlign: 'center', paddingVertical: 4 }]}>
-              Step 1: Open Google AI Studio ↗
-            </Text>
-          </TouchableOpacity>
-          <Text style={styles.label}>Step 2: Paste Google AI Studio Key</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="AIza..."
-            placeholderTextColor="#6c757d"
-            secureTextEntry
-            autoCapitalize="none"
-            value={keyDraft}
-            onChangeText={setKeyDraft}
+          <Image
+            source={require('./assets/icon.png')}
+            style={{
+              width: 84,
+              height: 84,
+              borderRadius: 18,
+              borderWidth: 1.5,
+              borderColor: '#f5b041',
+              marginBottom: 4,
+            }}
           />
+          <View style={styles.providerBadge}>
+            <Text style={styles.providerBadgeText}>WoW: Forever • Free 1-Tap Sign-In</Text>
+          </View>
+          <Text style={styles.title}>WoW: Forever Companion</Text>
+          <Text style={styles.subtitle}>
+            Your live Armory, interactive Talent Calculator, Auction House scanner, and Classic+ map guide in one place.{'\n\n'}
+            Sign in with OpenRouter using your Google or Discord account to activate the AI companion — works free out of the box with no API keys to copy or paste.
+          </Text>
           {authError ? <Text style={styles.disconnectBtnText}>{authError}</Text> : null}
           <TouchableOpacity
             style={styles.primaryBtn}
             disabled={verifying}
-            onPress={handleConnectGoogle}
+            onPress={handleSignInOpenRouter}
           >
             <Text style={styles.primaryBtnText}>
-              {verifying ? 'Verifying Google Tier...' : 'Verify & Launch Companion'}
+              {verifying ? 'Connecting OpenRouter...' : 'Sign in with OpenRouter'}
             </Text>
           </TouchableOpacity>
+          <Text style={[styles.modalSub, { textAlign: 'center', marginTop: 4 }]}>
+            Your credentials stay encrypted on your device and connect directly to OpenRouter.
+          </Text>
         </View>
       </SafeAreaView>
     );
   }
 
   const models =
-    prefs.availableModels.length > 0 ? prefs.availableModels : DEFAULT_GEMINI_MODELS;
+    prefs.availableModels.length > 0 ? prefs.availableModels : DEFAULT_OPENROUTER_MODELS;
   const activeModelMeta = models.find((m) => m.id === prefs.modelId) || models[0];
   const effortChoices: { id: EffortLevel; label: string }[] = activeModelMeta.supportsMax
     ? [
@@ -508,6 +537,36 @@ function CompanionScreen() {
             </View>
           ) : null}
         </View>
+
+        {updateInfo ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              backgroundColor: '#251e12',
+              borderBottomWidth: 1,
+              borderBottomColor: '#7a5a20',
+              gap: 8,
+            }}
+          >
+            <TouchableOpacity
+              style={{ flex: 1 }}
+              onPress={() => Linking.openURL(updateInfo.apkUrl || updateInfo.releaseUrl)}
+            >
+              <Text style={{ color: '#f5b041', fontSize: 12, fontWeight: '700' }}>
+                Update v{updateInfo.latestVersion} available — Tap to download APK ↗
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setUpdateInfo(null)}>
+              <Text style={{ color: '#94a3b8', fontSize: 15, fontWeight: '700', paddingHorizontal: 4 }}>
+                ×
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         <ScrollView
           ref={scrollRef}
@@ -706,6 +765,7 @@ function CompanionScreen() {
         visible={modelPickerOpen}
         models={models}
         selectedModel={prefs.modelId}
+        onOpenCredits={openOpenRouterCreditsPage}
         onClose={() => setModelPickerOpen(false)}
         onSelect={(modelId) => {
           const nextOpt = models.find((o) => o.id === modelId);
@@ -720,6 +780,7 @@ function CompanionScreen() {
         memory={prefs.memory}
         syncingArmory={syncingArmory}
         armoryStatus={armoryStatus}
+        onOpenCredits={openOpenRouterCreditsPage}
         onClose={() => setSettingsOpen(false)}
         onDisconnect={handleDisconnect}
         onSaveMemory={async (nextMemory) => {
